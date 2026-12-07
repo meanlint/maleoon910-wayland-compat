@@ -28,8 +28,11 @@
    - 为 `#version 300 es` 中残留的 `texture2D` 自动注入 `#define texture2D texture`，修复 KWin 毛玻璃/模糊着色器在毕昇 GPU 编译器下的编译失败。
 4. **GBM 21+ 接口兼容（`src/maleoon_gbm_shim.c`）**
    - 补全 `gbm_bo_create_with_modifiers2`、`gbm_bo_get_fd_for_plane`（含 `drmPrimeHandleToFD` 回退）、`gbm_format_get_name`，并兼容剥离驱动不支持的 `GBM_BO_USE_LINEAR` 标志。
-5. **目录隔离与安全回退（`config/`）**
-   - 所有驱动与垫片库隔离在 `/usr/lib64/maleoon910/` 与 `/usr/lib64/maleoon910-gles/`，仅在 Plasma Wayland 会话且检测到 `/dev/hvgr0` 时按需加载，注销时自动清理 `systemd --user` 环境变量，不污染系统全局图形库。
+5. **KWin / `hisi-dpu-drm` 显示适配与目录隔离（`config/`）**
+   - **`KWIN_DRM_USE_MODIFIERS=0`**：`hisi-dpu-drm` 内核驱动声明支持 `ADDFB2_MODIFIERS`，但平面 `IN_FORMATS` 的 modifier 列表为空（`count_modifiers=0`），会导致现代 KWin 6 无法创建 DRM 扫描输出缓冲而直接黑屏。本项目的 `config/environment.d/90-kwin-hisi-drm.conf`、`config/profile.d/kwin-hisi-drm.sh` 及 KWin drop-in 会自动设置 `KWIN_DRM_USE_MODIFIERS=0` 以解决黑屏问题。
+   - **`KWIN_COMPOSE=O2ES` 与 `KWIN_DISABLE_VULKAN=1`**：强制 KWin 合成器使用 Maleoon 910 GLES 3.2，并防止 KWin 初始化时加载 `libhvgr.so` 抢占 `/dev/dri/card0` 导致 `Device or resource busy`（不影响客户端应用正常使用 Vulkan 1.2）。
+   - **清除 `kwin_wayland` 的 `cap_sys_nice` 能力位**：避免 `AT_SECURE=1` 使动态链接器忽略隔离目录的 `LD_LIBRARY_PATH`（安装脚本与 RPM 升级触发器均会自动处理）。
+   - **目录隔离与安全回退**：所有驱动与垫片库隔离在 `/usr/lib64/maleoon910/` 与 `/usr/lib64/maleoon910-gles/`，仅在 Plasma Wayland 会话且检测到 `/dev/hvgr0` 时按需加载，注销时自动清理 `systemd --user` 环境变量，不污染系统全局图形库。
 
 ---
 
