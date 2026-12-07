@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="1.0.0"
+VERSION="$(awk '/^Version:/ {print $2; exit}' "$REPO_DIR/packaging/maleoon910-wayland-compat.spec")"
 
 if ! command -v rpmbuild >/dev/null 2>&1; then
     echo "错误: 未安装 rpmbuild，请先执行: sudo dnf install rpm-build gcc make" >&2

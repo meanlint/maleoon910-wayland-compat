@@ -1,6 +1,6 @@
 # maleoon910-wayland-compat
 
-适用于 **麒麟 9000C（Maleoon 910 GPU + `hisi-dpu-drm`）** 的开源 Wayland / EGL / GBM / GLES 兼容层与零拷贝协议转换器，让现代 Linux 发行版（如 Fedora 42–45、Debian、Ubuntu、Arch Linux ARM）上的 **KDE Plasma 6 (Wayland)**、**Qt6**、**GTK4** 与 **Xwayland Glamor** 能够直接使用 Maleoon 910 硬件加速，且**不覆盖系统任何 Mesa / GLVND 文件**。
+适用于 **麒麟 9000C（Maleoon 910 GPU + `hisi-dpu-drm`）** 的开源 Wayland / EGL / GBM / GLES 兼容层与零拷贝协议转换器，让现代 Linux 发行版（如 Fedora 42–45、Debian、Ubuntu、Arch Linux ARM）上的 **KDE Plasma 6 (Wayland)**、**Plasma Login Manager**、**Qt6** 与 **GTK4** 能够直接使用 Maleoon 910 硬件加速，并确保 **Xwayland / X11 应用**无花屏稳定显示，且**不覆盖系统任何 Mesa / GLVND 文件**。
 
 > **免责声明 / Legal Notice**
 > - 本项目为非官方独立开源互操作兼容层（MIT License），与华为技术有限公司及麒麟软件有限公司无任何关联。
@@ -21,16 +21,18 @@
    - 兼容通过 `dlopen(..., RTLD_LOCAL)` 加载 Wayland 的插件程序（如 `fcitx5`、Python/Qt6 插件），并实现带 `user_data`/`tag` 即时清理的延迟销毁引用计数，消除关窗/注销时的竞态与悬空指针。
 2. **EGL 1.5 与上下文兼容（`src/maleoon_egl_shim.c`）**
    - 补全 `eglGetPlatformDisplay`、`eglCreatePlatformWindowSurface`、`eglCreateImage`、`eglCreateSync` 等 EGL 1.5 入口及 `eglGetProcAddress` 拦截。
-   - 自动将 Qt6/GTK4/Xwayland 的默认配置与上下文探测回退至 Maleoon 910 ES 2/3 上下文（同时打通 **Xwayland Glamor**）。
+   - 自动将 Qt6/GTK4 的默认配置与上下文探测回退至 Maleoon 910 ES 2/3 上下文；当调用方明确请求桌面 OpenGL profile（`EGL_CONTEXT_OPENGL_PROFILE_MASK = 0x30FD`，例如 `Xwayland` 探测桌面 GL 3.1 Core）时严格返回 `NULL`，避免错误地将 GLES 上下文冒充桌面 GL 返回。
    - 自动识别并安全拒绝 X11/XCB Display（如 `xwaylandvideobridge` 等 X11 应用），避免误入 Wayland 驱动导致崩溃。
 3. **GLES 3.2 扩展与着色器兼容（`src/maleoon_gles2_shim.c`）**
    - 补报 GLES 3.0 核心扩展名（`GL_EXT_unpack_subimage`、`GL_EXT_map_buffer_range`）。
    - 为 `#version 300 es` 中残留的 `texture2D` 自动注入 `#define texture2D texture`，修复 KWin 毛玻璃/模糊着色器在毕昇 GPU 编译器下的编译失败。
 4. **GBM 21+ 接口兼容（`src/maleoon_gbm_shim.c`）**
    - 补全 `gbm_bo_create_with_modifiers2`、`gbm_bo_get_fd_for_plane`（含 `drmPrimeHandleToFD` 回退）、`gbm_format_get_name`，并兼容剥离驱动不支持的 `GBM_BO_USE_LINEAR` 标志。
-5. **KWin / `hisi-dpu-drm` 显示适配与目录隔离（`config/`）**
+5. **KWin / `hisi-dpu-drm` / Xwayland 显示适配与目录隔离（`config/`）**
    - **`KWIN_DRM_USE_MODIFIERS=0`**：`hisi-dpu-drm` 内核驱动声明支持 `ADDFB2_MODIFIERS`，但平面 `IN_FORMATS` 的 modifier 列表为空（`count_modifiers=0`），会导致现代 KWin 6 无法创建 DRM 扫描输出缓冲而直接黑屏。本项目的 `config/environment.d/90-kwin-hisi-drm.conf`、`config/profile.d/kwin-hisi-drm.sh` 及 KWin drop-in 会自动设置 `KWIN_DRM_USE_MODIFIERS=0` 以解决黑屏问题。
    - **`KWIN_COMPOSE=O2ES` 与 `KWIN_DISABLE_VULKAN=1`**：强制 KWin 合成器使用 Maleoon 910 GLES 3.2，并防止 KWin 初始化时加载 `libhvgr.so` 抢占 `/dev/dri/card0` 导致 `Device or resource busy`（不影响客户端应用正常使用 Vulkan 1.2）。
+   - **`XWAYLAND_NO_GLAMOR=1`（修复 X11 应用花屏）**：上游发行版 `Xwayland` 缺少华为/麒麟原厂的 `glamor_get_soc_type` 专有补丁，开启 Glamor 时对 24-bit（`XR24`）非 32 像素对齐窗口（如蓝信等 Qt5/CEF/X11 应用）会在 Maleoon 910 HEBC 缓冲上产生色彩异常、边缘 32×4 块花屏或 `Error getting buffer`。在 KWin drop-in 中设置 `XWAYLAND_NO_GLAMOR=1` 使 `Xwayland` 改用 `wl_shm` 提交并由 KWin 用 GPU 硬件合成上屏，彻底避免 X11 应用花屏，且不影响任何原生 Wayland 应用的硬件加速。
+   - **Plasma Login Manager 支持**：提供 `plasma-login-kwin_wayland`、`plasma-login`、`plasma-wallpaper` 三个 systemd user drop-in 与 `/dev/dri/renderD*` udev 权限规则，让 KDE Plasma 6 登录界面同样启用硬件加速。
    - **清除 `kwin_wayland` 的 `cap_sys_nice` 能力位**：避免 `AT_SECURE=1` 使动态链接器忽略隔离目录的 `LD_LIBRARY_PATH`（安装脚本与 RPM 升级触发器均会自动处理）。
    - **目录隔离与安全回退**：所有驱动与垫片库隔离在 `/usr/lib64/maleoon910/` 与 `/usr/lib64/maleoon910-gles/`，仅在 Plasma Wayland 会话且检测到 `/dev/hvgr0` 时按需加载，注销时自动清理 `systemd --user` 环境变量，不污染系统全局图形库。
 
@@ -57,10 +59,10 @@
 
 | 组件 / 应用类别 | 状态 | 说明 |
 | :--- | :---: | :--- |
-| **`kwin_wayland` 合成器** | **硬件加速** | Maleoon 910 GLES 3.2 硬件合成，支持半透明与毛玻璃模糊特效 |
+| **`kwin_wayland` 合成器 / Plasma Login** | **硬件加速** | Maleoon 910 GLES 3.2 硬件合成，支持半透明、毛玻璃模糊特效与 Plasma Login 登录界面 |
 | **`plasmashell` / Qt6 Quick / Kirigami** | **硬件加速** | Maleoon 910 + HEBC 双平面零拷贝 DMA-BUF（如桌面、任务栏、`systemsettings`、`ksplashqml`） |
 | **GTK4 / GSK 应用** | **硬件加速** | Maleoon 910 + HEBC 双平面零拷贝 DMA-BUF（如 `zenity`、libadwaita 应用） |
-| **`Xwayland`（Glamor）** | **硬件加速** | Maleoon 910 2D 加速 + DMA-BUF 零拷贝提交给 KWin |
+| **`Xwayland`（X11 应用）** | **兼容稳定（`wl_shm`）** | 默认设置 `XWAYLAND_NO_GLAMOR=1` 绕过上游 Glamor 在 Maleoon 910 上对 24-bit `XR24` 窗口的花屏问题（窗口合成仍由 KWin 硬件加速） |
 | **Vulkan 1.2 应用（X11 & Wayland）** | **硬件加速** | 通过 `/etc/vulkan/icd.d/maleoon_vulkan.json` 直接调用 `libhvgr.so` |
 | **`fcitx5` / QtWidgets / X11-XCB / Python GUI** | **兼容稳定** | 已修复 `RTLD_LOCAL`、X11 EGL 误入及关窗悬空指针问题，实测无崩溃 |
 | **Firefox WebRender / X11 GLX 3D 应用** | **软件回退** | 华为驱动无原生 GLX 且缺少部分 Firefox 所需 EGL 扩展，安全回退至软件渲染（窗口合成仍走 KWin 硬加速） |

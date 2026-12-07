@@ -196,6 +196,21 @@ EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_c
         return NULL;
     }
 
+    /* Never substitute a GLES context when caller explicitly requests a Desktop OpenGL profile
+     * (e.g. Xwayland xwl_glamor_try_big_gl_api passing EGL_CONTEXT_OPENGL_PROFILE_MASK=0x30FD
+     * after eglBindAPI(EGL_OPENGL_API) silently fails and leaves current API at GLES). */
+    if (attrib_list) {
+        for (int i = 0; attrib_list[i] != EGL_NONE && i < 32; i += 2) {
+            if (attrib_list[i] == 0x30FD /* EGL_CONTEXT_OPENGL_PROFILE_MASK */) {
+                if (dbg()) {
+                    fprintf(stderr, "[EGL-SHIM] eglCreateContext: rejecting Desktop GL profile mask (0x30fd=0x%x)\n",
+                            attrib_list[i + 1]);
+                }
+                return NULL;
+            }
+        }
+    }
+
     EGLint major = 2;
     if (attrib_list) {
         for (int i = 0; attrib_list[i] != EGL_NONE && i < 32; i += 2) {

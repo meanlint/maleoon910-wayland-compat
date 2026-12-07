@@ -63,6 +63,9 @@ mkdir -p \
     "${TARGET}/etc/vulkan/icd.d" \
     "${TARGET}/etc/udev/rules.d" \
     "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d" \
+    "${TARGET}/etc/systemd/user/plasma-login-kwin_wayland.service.d" \
+    "${TARGET}/etc/systemd/user/plasma-login.service.d" \
+    "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d" \
     "${TARGET}/etc/xdg/plasma-workspace/env" \
     "${TARGET}/etc/xdg/plasma-workspace/shutdown" \
     "${TARGET}/etc/environment.d" \
@@ -75,7 +78,7 @@ if [ -z "$TARGET" ]; then
     ldconfig
     if command -v udevadm >/dev/null 2>&1; then
         udevadm control --reload-rules 2>/dev/null || true
-        udevadm trigger --subsystem-match=misc 2>/dev/null || true
+        udevadm trigger --subsystem-match=misc --subsystem-match=drm 2>/dev/null || true
     fi
     if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
         setcap -r /usr/bin/kwin_wayland 2>/dev/null || true

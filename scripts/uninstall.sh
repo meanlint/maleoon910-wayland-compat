@@ -21,12 +21,19 @@ rm -f \
     "${TARGET}/etc/xdg/plasma-workspace/env/90-maleoon910.sh" \
     "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh" \
     "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/10-maleoon910.conf" \
+    "${TARGET}/etc/systemd/user/plasma-login-kwin_wayland.service.d/10-maleoon910.conf" \
+    "${TARGET}/etc/systemd/user/plasma-login.service.d/10-maleoon910.conf" \
+    "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf" \
     "${TARGET}/etc/environment.d/90-kwin-hisi-drm.conf" \
     "${TARGET}/etc/profile.d/kwin-hisi-drm.sh" \
     "${TARGET}/etc/udev/rules.d/99-hvgr-maleoon.rules" \
     "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json" \
     "${TARGET}/etc/ld.so.conf.d/99-maleoon910.conf"
-rmdir "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d" 2>/dev/null || true
+rmdir \
+    "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d" \
+    "${TARGET}/etc/systemd/user/plasma-login-kwin_wayland.service.d" \
+    "${TARGET}/etc/systemd/user/plasma-login.service.d" \
+    "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d" 2>/dev/null || true
 
 echo "[2/3] 移除隔离目录与 GPU 固件..."
 rm -rf "${TARGET}/usr/lib64/maleoon910-gles" "${TARGET}/usr/lib64/maleoon910"
