@@ -1,0 +1,18 @@
+# Extracted proprietary vendor files (NEVER commit!)
+blobs/
+*.bin
+libGFX_hisi*
+libhvgr*
+libbishenggpucompiler*
+libc_secshared*
+
+# Build & packaging outputs
+build/
+dist/
+*.o
+*.so
+*.so.*
+*.rpm
+*.deb
+*.tar.gz
+*.tar.zst
