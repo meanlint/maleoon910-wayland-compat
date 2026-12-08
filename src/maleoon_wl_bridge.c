@@ -161,6 +161,56 @@ int drmGetMagic(int fd, uint32_t *magic) {
     return r;
 }
 
+/* ==================== Part 0.5: Teardown guard against libGFX_hisi post-disconnect UAF ==================== */
+static volatile int g_process_exiting = 0;
+static int g_active_wl_displays = 0;
+static int g_disconnected_any_display = 0;
+static pthread_mutex_t g_dpy_lock = PTHREAD_MUTEX_INITIALIZER;
+
+__attribute__((visibility("default")))
+void maleoon_bridge_mark_exiting(void) {
+    g_process_exiting = 1;
+}
+
+struct wl_display *wl_display_connect(const char *name) {
+    struct wl_display *(*real_fn)(const char *) = wl_real("wl_display_connect");
+    struct wl_display *d = real_fn ? real_fn(name) : NULL;
+    if (d) {
+        pthread_mutex_lock(&g_dpy_lock);
+        g_active_wl_displays++;
+        pthread_mutex_unlock(&g_dpy_lock);
+    }
+    return d;
+}
+
+struct wl_display *wl_display_connect_to_fd(int fd) {
+    struct wl_display *(*real_fn)(int) = wl_real("wl_display_connect_to_fd");
+    struct wl_display *d = real_fn ? real_fn(fd) : NULL;
+    if (d) {
+        pthread_mutex_lock(&g_dpy_lock);
+        g_active_wl_displays++;
+        pthread_mutex_unlock(&g_dpy_lock);
+    }
+    return d;
+}
+
+void wl_display_disconnect(struct wl_display *display) {
+    void (*real_fn)(struct wl_display *) = wl_real("wl_display_disconnect");
+    if (real_fn && display) real_fn(display);
+    pthread_mutex_lock(&g_dpy_lock);
+    g_disconnected_any_display = 1;
+    if (g_active_wl_displays > 0) g_active_wl_displays--;
+    pthread_mutex_unlock(&g_dpy_lock);
+}
+
+static int no_live_wl_displays(void) {
+    if (g_process_exiting) return 1;
+    pthread_mutex_lock(&g_dpy_lock);
+    int dead = (g_disconnected_any_display && g_active_wl_displays <= 0);
+    pthread_mutex_unlock(&g_dpy_lock);
+    return dead;
+}
+
 /* ==================== Part 1: Deferred-destroy wl_proxy_ref / unref / get_refcount ==================== */
 #define REF_TABLE_SIZE 8192
 #define REF_TOMBSTONE  ((void *)1)
@@ -472,7 +522,7 @@ void wl_proxy_destroy(struct wl_proxy *proxy) {
     if (is_fake_proxy(proxy)) {
         struct fake_maleoon_proxy *fp = (struct fake_maleoon_proxy *)proxy;
         void (*real_destroy)(struct wl_proxy *) = wl_real("wl_proxy_destroy");
-        if (fp->dmabuf && real_destroy) {
+        if (fp->dmabuf && real_destroy && !no_live_wl_displays()) {
             void (*real_marshal)(struct wl_proxy *, uint32_t, ...) = wl_real("wl_proxy_marshal");
             if (real_marshal) real_marshal(fp->dmabuf, 0);
             real_destroy(fp->dmabuf);
@@ -490,6 +540,8 @@ void wl_proxy_destroy(struct wl_proxy *proxy) {
     if (proxy_defer_destroy_if_referenced(proxy)) {
         return;
     }
+
+    if (no_live_wl_displays()) return;
 
     void (*real_destroy)(struct wl_proxy *) = wl_real("wl_proxy_destroy");
     if (real_destroy) real_destroy(proxy);

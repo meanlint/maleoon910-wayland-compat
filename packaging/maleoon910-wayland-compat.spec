@@ -8,47 +8,68 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.0.2
+Version:        1.1.0
 Release:        1%{?dist}
-Summary:        Kirin 9000C Maleoon 910 GPU zero-copy Wayland & KDE Plasma compatibility layer
+Summary:        Kirin 9000C Maleoon 910 GPU native GLVND & Mesa GBM Wayland compatibility layer
 License:        MIT and Proprietary
 ExclusiveArch:  aarch64
 Source0:        maleoon910-wayland-compat-%{version}-local.tar.gz
 
 AutoReqProv:    no
+Requires:       libglvnd-egl
+Requires:       libglvnd-gles
+Requires:       mesa-libgbm
 Requires:       libwayland-client
+Requires:       libwayland-egl
 Requires:       libdrm
-Requires:       libcap
 
 %description
 Locally built package combining user-extracted Huawei Maleoon 910 GPU userspace
-libraries and firmware with open-source EGL 1.5, GBM, GLES2, and zero-copy Wayland
-protocol bridge shims (maleoon_buffer_sharing v5 <-> zwp_linux_dmabuf_v1 with
-HEBC 2-plane layout). Enables hardware acceleration for KDE Plasma Wayland
-(kwin_wayland, Plasma Login Manager, plasmashell, Qt6, GTK4) and Vulkan 1.2
-without overwriting system Mesa/GLVND packages, while configuring Xwayland to
-use wl_shm so 24-bit X11 applications render cleanly without HEBC/Glamor corruption.
+libraries and firmware with a native GLVND EGL Vendor ICD
+(/usr/lib64/libEGL_maleoon910.so.0 + /usr/share/glvnd/egl_vendor.d/10_maleoon910.json),
+a native Mesa GBM backend plugin (/usr/lib64/gbm/hisi-dpu_gbm.so), and a
+zero-copy Wayland protocol bridge (maleoon_buffer_sharing v5 <->
+zwp_linux_dmabuf_v1 with HEBC 2-plane layout).
+
+Enables hardware acceleration across KDE Plasma Wayland (kwin_wayland, Plasma
+Login Manager, plasmashell, Qt6, QtWebEngine, GTK4, stock Firefox WebRender &
+WebGL 1/2) and Vulkan 1.2 with zero LD_LIBRARY_PATH overrides, while seamlessly
+allowing X11/Xwayland/Surfaceless EGL and GLX clients to fall through to system
+Mesa without overwriting any system Mesa/GLVND files or stripping kwin_wayland
+capabilities.
 
 %prep
 %setup -q -n maleoon910-wayland-compat-%{version}
 
 %build
-make clean all BLOBS_LIB_DIR=blobs/usr/lib64/maleoon910
+make clean all
 
 %install
 rm -rf %{buildroot}
 mkdir -p %{buildroot}/usr/lib64/maleoon910 \
          %{buildroot}/usr/lib64/maleoon910-gles/src \
+         %{buildroot}/usr/lib64/gbm \
+         %{buildroot}/usr/share/glvnd/egl_vendor.d \
          %{buildroot}/vendor/firmware \
          %{buildroot}/etc
+
 cp -a blobs/usr/lib64/maleoon910/. %{buildroot}/usr/lib64/maleoon910/
 cp -a blobs/vendor/firmware/jmcp_riscv_cf.bin %{buildroot}/vendor/firmware/
-cp -a build/*.so* %{buildroot}/usr/lib64/maleoon910-gles/
-cp -a src/*.c Makefile %{buildroot}/usr/lib64/maleoon910-gles/src/
-cp -a config/. %{buildroot}/etc/
+
+install -Dm755 build/libEGL_maleoon910.so.0 %{buildroot}/usr/lib64/libEGL_maleoon910.so.0
+install -Dm755 build/hisi-dpu_gbm.so %{buildroot}/usr/lib64/gbm/hisi-dpu_gbm.so
+install -Dm644 config/glvnd/egl_vendor.d/10_maleoon910.json %{buildroot}/usr/share/glvnd/egl_vendor.d/10_maleoon910.json
+
+install -Dm755 build/libmaleoon_wl_shim.so %{buildroot}/usr/lib64/maleoon910-gles/libmaleoon_wl_shim.so
+install -Dm755 build/libmaleoon_wl_bridge.so %{buildroot}/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so
+cp -a src/*.c src/*.h Makefile %{buildroot}/usr/lib64/maleoon910-gles/src/
+
+for d in environment.d ld.so.conf.d profile.d systemd udev vulkan xdg; do
+    cp -a "config/$d" %{buildroot}/etc/
+done
 chmod 755 %{buildroot}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh
+
 install -Dm755 scripts/verify.sh %{buildroot}/usr/bin/maleoon910-verify
-install -Dm755 scripts/audit-symbols.sh %{buildroot}/usr/share/%{name}/audit-symbols.sh
 install -Dm644 README.md %{buildroot}/usr/share/doc/%{name}/README.md
 install -Dm644 LICENSE %{buildroot}/usr/share/licenses/%{name}/LICENSE
 
@@ -58,29 +79,24 @@ if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules 2>/dev/null || true
     udevadm trigger --subsystem-match=misc --subsystem-match=drm 2>/dev/null || true
 fi
+# Restore kwin_wayland realtime scheduling capability if stripped by v1.0.x
 if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
-    setcap -r /usr/bin/kwin_wayland 2>/dev/null || true
-fi
-
-%transfiletriggerin -- /usr/bin/kwin_wayland
-if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
-    setcap -r /usr/bin/kwin_wayland 2>/dev/null || true
+    if [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
+        setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
+    fi
 fi
 
 %postun
 /sbin/ldconfig
-if [ "$1" -eq 0 ]; then
-    if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
-        setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
-    fi
-fi
 
 %files
 %license /usr/share/licenses/%{name}/LICENSE
 %doc /usr/share/doc/%{name}/README.md
 /usr/bin/maleoon910-verify
-/usr/share/%{name}/audit-symbols.sh
 /vendor/firmware/jmcp_riscv_cf.bin
+/usr/lib64/libEGL_maleoon910.so.0
+/usr/lib64/gbm/hisi-dpu_gbm.so
+/usr/share/glvnd/egl_vendor.d/10_maleoon910.json
 /usr/lib64/maleoon910/
 /usr/lib64/maleoon910-gles/
 %config(noreplace) /etc/ld.so.conf.d/99-maleoon910.conf
@@ -96,6 +112,13 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Tue Dec 08 2026 maleoon910-wayland-compat contributors - 1.1.0-1
+- Replace LD_LIBRARY_PATH EGL/GLES/GBM/wayland-egl shadowing with native GLVND EGL Vendor ICD (/usr/lib64/libEGL_maleoon910.so.0 + /usr/share/glvnd/egl_vendor.d/10_maleoon910.json) and native Mesa GBM backend plugin (/usr/lib64/gbm/hisi-dpu_gbm.so).
+- Completely eliminate LD_LIBRARY_PATH across the entire desktop stack (including kwin_wayland and Plasma Login Manager) and restore stock kwin_wayland cap_sys_nice+ep.
+- Fix Firefox gfxtest teardown UAF in libmaleoon_wl_bridge.so (LIFO atexit guard + RTLD_NODELETE) and GL_VERSION dotted driver suffix so unmodified stock Firefox gets hardware WebRender + WebGL 1/2 out of the box.
+- Eliminate QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu-compositing: QtWebEngine 6.11 now runs full hardware GPU compositing and WebGL 1/2 via native hisi-dpu_gbm.so + GLVND.
+- Seamlessly route X11/Xwayland/Surfaceless EGL and GLX clients to system Mesa (50_mesa.json / llvmpipe OpenGL 4.6) while keeping XWAYLAND_NO_GLAMOR=1 for corruption-free 24-bit X11 windows.
+
 * Tue Dec 08 2026 maleoon910-wayland-compat contributors - 1.0.2-1
 - Implement missing GBM 21+ symbols in maleoon_gbm_shim.c (gbm_bo_get_bpp, gbm_device_get_format_modifier_plane_count, gbm_surface_create_with_modifiers2), reaching 100% symbol coverage against Fedora 45 libgbm/libEGL/libwayland-egl.
 - Set QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu-compositing in Plasma Wayland env to prevent QtWebEngine white screens.

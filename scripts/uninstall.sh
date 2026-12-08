@@ -16,8 +16,11 @@ while [ $# -gt 0 ]; do
 done
 TARGET="${TARGET%/}"
 
-echo "[1/3] 移除 Plasma Wayland 集成配置与 udev/Vulkan 规则..."
+echo "[1/3] 移除 GLVND / GBM 插件、Plasma Wayland 配置与 udev/Vulkan 规则..."
 rm -f \
+    "${TARGET}/usr/lib64/libEGL_maleoon910.so.0" \
+    "${TARGET}/usr/lib64/gbm/hisi-dpu_gbm.so" \
+    "${TARGET}/usr/share/glvnd/egl_vendor.d/10_maleoon910.json" \
     "${TARGET}/etc/xdg/plasma-workspace/env/90-maleoon910.sh" \
     "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh" \
     "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/10-maleoon910.conf" \
@@ -39,17 +42,11 @@ echo "[2/3] 移除隔离目录、工具脚本与 GPU 固件..."
 rm -rf "${TARGET}/usr/lib64/maleoon910-gles" "${TARGET}/usr/lib64/maleoon910" "${TARGET}/usr/share/maleoon910-wayland-compat"
 rm -f "${TARGET}/usr/bin/maleoon910-verify" "${TARGET}/vendor/firmware/jmcp_riscv_cf.bin"
 
-echo "[3/3] 刷新动态库缓存并恢复 kwin_wayland 能力位..."
+echo "[3/3] 刷新动态库缓存..."
 if [ -z "$TARGET" ]; then
     ldconfig
-    if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
-        setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
-    fi
 else
     chroot "$TARGET" /sbin/ldconfig 2>/dev/null || true
-    if [ -x "${TARGET}/usr/bin/kwin_wayland" ] && command -v setcap >/dev/null 2>&1; then
-        setcap cap_sys_nice+ep "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true
-    fi
 fi
 
 echo "卸载完成！请重新登录或重启。"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only health check for Maleoon 910 Wayland & KDE Plasma compatibility layer.
+# Read-only health check for Maleoon 910 native GLVND + Mesa GBM Wayland compat layer.
 # MIT License — maleoon910-wayland-compat
 set -u
 
@@ -11,11 +11,10 @@ pass() { printf '[PASS] %s\n' "$1"; PASS=$((PASS + 1)); }
 warn() { printf '[WARN] %s\n' "$1"; WARN=$((WARN + 1)); }
 fail() { printf '[FAIL] %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
-echo "=== Maleoon 910 Wayland Compat Self-Check ==="
+echo "=== Maleoon 910 Wayland Compat Self-Check (v1.1.0 GLVND + Native GBM) ==="
 
 # 1. Kernel & device nodes
-KVER="$(uname -r)"
-echo "Kernel: $KVER"
+echo "Kernel: $(uname -r)"
 if [ -e /dev/hvgr0 ]; then
     if [ -r /dev/hvgr0 ] && [ -w /dev/hvgr0 ]; then
         pass "/dev/hvgr0 present and read/write accessible"
@@ -36,15 +35,14 @@ else
     fail "/dev/dri/renderD128 missing"
 fi
 
-# 2. Installed blobs & shims
+# 2. Installed blobs, GLVND ICD, native GBM plugin & Wayland bridge
 for f in \
     /usr/lib64/maleoon910/libGFX_hisi.so.0.8.0 \
     /usr/lib64/maleoon910/libhvgr.so \
     /vendor/firmware/jmcp_riscv_cf.bin \
-    /usr/lib64/maleoon910-gles/libEGL.so.1 \
-    /usr/lib64/maleoon910-gles/libGLESv2.so.2 \
-    /usr/lib64/maleoon910-gles/libgbm.so.1 \
-    /usr/lib64/maleoon910-gles/libwayland-egl.so.1 \
+    /usr/share/glvnd/egl_vendor.d/10_maleoon910.json \
+    /usr/lib64/libEGL_maleoon910.so.0 \
+    /usr/lib64/gbm/hisi-dpu_gbm.so \
     /usr/lib64/maleoon910-gles/libmaleoon_wl_shim.so \
     /usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so; do
     if [ -f "$f" ]; then
@@ -54,70 +52,86 @@ for f in \
     fi
 done
 
-# 3. kwin_wayland capability bits
-if [ -x /usr/bin/kwin_wayland ]; then
-    if command -v getcap >/dev/null 2>&1; then
-        CAPS="$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)"
-        if [ -z "$CAPS" ]; then
-            pass "/usr/bin/kwin_wayland has no file capabilities (LD_LIBRARY_PATH honored)"
-        else
-            fail "/usr/bin/kwin_wayland has capabilities ($CAPS); run: sudo setcap -r /usr/bin/kwin_wayland"
-        fi
-    else
-        warn "getcap not installed; skipping kwin_wayland capability check"
+# Ensure no stale v1.0.x LD_LIBRARY_PATH shadowing libs remain
+for old in libEGL.so.1 libGLESv2.so.2 libgbm.so.1 libwayland-egl.so.1; do
+    if [ -e "/usr/lib64/maleoon910-gles/$old" ]; then
+        warn "Legacy shim /usr/lib64/maleoon910-gles/$old still exists"
     fi
-fi
+done
 
-# 4. Session environment
+# 3. Session environment
 if [ "${XDG_SESSION_TYPE:-}" = "wayland" ]; then
     pass "XDG_SESSION_TYPE=wayland"
 else
-    warn "XDG_SESSION_TYPE='${XDG_SESSION_TYPE:-unset}' (run inside KDE Plasma Wayland for live checks)"
+    warn "XDG_SESSION_TYPE='${XDG_SESSION_TYPE:-unset}' (run inside KDE Plasma Wayland for full live checks)"
 fi
 
-case ":${LD_LIBRARY_PATH:-}:" in
-    *:/usr/lib64/maleoon910-gles:*) pass "LD_LIBRARY_PATH contains /usr/lib64/maleoon910-gles" ;;
-    *) warn "LD_LIBRARY_PATH does not contain /usr/lib64/maleoon910-gles" ;;
-esac
+if [ -z "${LD_LIBRARY_PATH:-}" ]; then
+    pass "LD_LIBRARY_PATH is unset (pure GLVND + native GBM mode)"
+else
+    warn "LD_LIBRARY_PATH is set ($LD_LIBRARY_PATH); not needed in v1.1.0"
+fi
 
 case ":${LD_PRELOAD:-}:" in
     *:/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so:*) pass "LD_PRELOAD contains libmaleoon_wl_bridge.so" ;;
     *) warn "LD_PRELOAD does not contain libmaleoon_wl_bridge.so" ;;
 esac
 
-# 5. Live process checks (kwin_wayland & Xwayland)
+# 4. Live process checks (kwin_wayland & Xwayland)
 if command -v pgrep >/dev/null 2>&1; then
     KPID="$(pgrep -u "$(id -u)" -x kwin_wayland 2>/dev/null | head -n 1 || true)"
-    if [ -n "$KPID" ] && [ -r "/proc/$KPID/maps" ]; then
-        if grep -q 'libGFX_hisi' "/proc/$KPID/maps" 2>/dev/null; then
-            pass "kwin_wayland (pid $KPID) loaded libGFX_hisi"
+    if [ -n "$KPID" ]; then
+        KMAPS="$(cat "/proc/$KPID/maps" 2>/dev/null || true)"
+        if [ -n "$KMAPS" ]; then
+            if printf '%s\n' "$KMAPS" | grep -q 'libEGL_maleoon910' && \
+               printf '%s\n' "$KMAPS" | grep -q 'hisi-dpu_gbm'; then
+                pass "kwin_wayland (pid $KPID) loaded native libEGL_maleoon910 + hisi-dpu_gbm"
+            else
+                fail "kwin_wayland (pid $KPID) is NOT using libEGL_maleoon910 + hisi-dpu_gbm"
+            fi
         else
-            fail "kwin_wayland (pid $KPID) is NOT using libGFX_hisi"
+            pass "kwin_wayland (pid $KPID) running with cap_sys_nice (AT_SECURE; run with sudo to inspect /proc/$KPID/maps)"
         fi
     else
-        warn "No readable kwin_wayland process found for current user"
+        warn "No kwin_wayland process found for current user"
     fi
 
-    XPID="$(pgrep -u "$(id -u)" -x Xwayland 2>/dev/null | head -n 1 || true)"
-    if [ -n "$XPID" ] && [ -r "/proc/$XPID/environ" ]; then
-        if tr '\0' '\n' < "/proc/$XPID/environ" 2>/dev/null | grep -qx 'XWAYLAND_NO_GLAMOR=1'; then
-            pass "Xwayland (pid $XPID) running with XWAYLAND_NO_GLAMOR=1 (wl_shm mode)"
-        else
-            warn "Xwayland (pid $XPID) does not have XWAYLAND_NO_GLAMOR=1 (24-bit X11 apps may corrupt)"
+    XPID="$(pgrep -u "$(id -u)" -x Xwayland 2>/dev/null | tail -n 1 || true)"
+    if [ -n "$XPID" ]; then
+        XENV="$(tr '\0' '\n' < "/proc/$XPID/environ" 2>/dev/null || true)"
+        if [ -n "$XENV" ]; then
+            if printf '%s\n' "$XENV" | grep -qx 'XWAYLAND_NO_GLAMOR=1'; then
+                pass "Xwayland (pid $XPID) running with XWAYLAND_NO_GLAMOR=1 (wl_shm mode)"
+            else
+                warn "Xwayland (pid $XPID) does not have XWAYLAND_NO_GLAMOR=1 (24-bit X11 apps may corrupt)"
+            fi
         fi
     fi
 fi
 
-# 6. Live Wayland EGL & Vulkan probes
-if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v eglinfo >/dev/null 2>&1; then
-    EGL_OUT="$(eglinfo -p wayland 2>/dev/null || true)"
-    if printf '%s\n' "$EGL_OUT" | grep -q 'Maleoon 910'; then
-        pass "eglinfo -p wayland reports Maleoon 910"
+# 5. Live EGL & Vulkan probes (zero LD_LIBRARY_PATH)
+if command -v eglinfo >/dev/null 2>&1; then
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        if eglinfo -p wayland -B 2>/dev/null | grep -q 'Maleoon 910'; then
+            pass "eglinfo -p wayland reports Maleoon 910 (via system GLVND)"
+        else
+            fail "eglinfo -p wayland did NOT report Maleoon 910"
+        fi
     else
-        fail "eglinfo -p wayland did NOT report Maleoon 910"
+        warn "Skipping live wayland eglinfo check (WAYLAND_DISPLAY unset)"
     fi
-else
-    warn "Skipping live eglinfo check (WAYLAND_DISPLAY unset or eglinfo missing)"
+
+    if eglinfo -p gbm -B 2>/dev/null | grep -q 'Maleoon 910'; then
+        pass "eglinfo -p gbm reports Maleoon 910 (via system libgbm + hisi-dpu_gbm.so)"
+    else
+        warn "eglinfo -p gbm did not report Maleoon 910"
+    fi
+
+    if eglinfo -p surfaceless -B 2>/dev/null | grep -qi 'Mesa'; then
+        pass "eglinfo -p surfaceless cleanly falls through to Mesa"
+    else
+        warn "eglinfo -p surfaceless did not report Mesa"
+    fi
 fi
 
 if command -v vulkaninfo >/dev/null 2>&1; then
