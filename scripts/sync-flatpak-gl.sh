@@ -181,6 +181,11 @@ do_install() {
 
     if [ "$FORCE" -eq 0 ] && is_offline_or_chroot; then
         if [ "$RPM_HOOK" -eq 1 ]; then
+            if [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE" 2>/dev/null || true)" = "$(compute_fingerprint 2>/dev/null || true)" ]; then
+                echo "[maleoon910] 离线/chroot 环境中 Flatpak GL 扩展指纹未变化，保持现有同步状态。"
+                exit 0
+            fi
+            rm -f "$STAMP_FILE"
             echo "[maleoon910] 检测到离线/chroot 安装环境，Flatpak GL 扩展将在首次开机进入系统后由 maleoon910-flatpak-gl.service 自动同步。"
             exit 0
         fi

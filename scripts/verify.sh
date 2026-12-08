@@ -151,7 +151,7 @@ if command -v flatpak >/dev/null 2>&1; then
     fi
     if [ -f /var/lib/flatpak/overrides/global ] && \
        grep -qF 'LD_PRELOAD=/usr/lib/aarch64-linux-gnu/GL/host/lib/libmaleoon_wl_bridge.so' /var/lib/flatpak/overrides/global 2>/dev/null && \
-       grep -qE '^devices=.*(^|;)all(;|$)' /var/lib/flatpak/overrides/global 2>/dev/null; then
+       grep -qE '^devices=([^;]*;)*all(;|$)' /var/lib/flatpak/overrides/global 2>/dev/null; then
         pass "Flatpak global override configured (--device=all + Wayland bridge LD_PRELOAD)"
     else
         warn "Flatpak global override not configured yet (run: sudo /usr/libexec/maleoon910-sync-flatpak-gl install)"

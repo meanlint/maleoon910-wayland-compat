@@ -9,7 +9,7 @@
 
 Name:           maleoon910-wayland-compat
 Version:        1.2.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
 ExclusiveArch:  aarch64
@@ -99,9 +99,8 @@ else
 fi
 
 %posttrans
-# Force re-sync on install/upgrade; runs immediately on live systems and defers
-# cleanly to maleoon910-flatpak-gl.service on offline/chroot installs.
-rm -f /var/lib/maleoon910-wayland-compat/flatpak-gl.stamp
+# Sync on live systems; on offline/chroot installs, keep stamp if driver binaries
+# are unchanged, otherwise clear stamp so maleoon910-flatpak-gl.service runs on first boot.
 if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
     /usr/libexec/maleoon910-sync-flatpak-gl install --rpm-hook || true
 fi
