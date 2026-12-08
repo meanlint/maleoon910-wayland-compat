@@ -11,7 +11,7 @@ pass() { printf '[PASS] %s\n' "$1"; PASS=$((PASS + 1)); }
 warn() { printf '[WARN] %s\n' "$1"; WARN=$((WARN + 1)); }
 fail() { printf '[FAIL] %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
-echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.0 GLVND + Native GBM + Flatpak GL) ==="
+echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.1 GLVND + Native GBM + Flatpak GL) ==="
 
 # 1. Kernel & device nodes
 echo "Kernel: $(uname -r)"

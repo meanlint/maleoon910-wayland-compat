@@ -101,6 +101,6 @@ else
 fi
 
 echo ""
-echo "安装完成（v1.2.0 原生 GLVND + GBM + Flatpak GL 扩展架构，全程零 LD_LIBRARY_PATH）！"
+echo "安装完成（v1.2.1 原生 GLVND + GBM + Flatpak GL 扩展架构，全程零 LD_LIBRARY_PATH）！"
 echo "重新登录或重启进入 KDE Plasma (Wayland) 即可生效。"
 echo "验证命令: maleoon910-verify"

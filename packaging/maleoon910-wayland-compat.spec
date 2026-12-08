@@ -8,8 +8,8 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.0
-Release:        2%{?dist}
+Version:        1.2.1
+Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
 ExclusiveArch:  aarch64
@@ -150,6 +150,10 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Tue Dec 08 2026 maleoon910-wayland-compat contributors - 1.2.1-1
+- Fix blank/black window in Chromium/Electron Ozone Wayland apps (such as Antigravity and VS Code): work around libGFX_hisi's gbm_bo_import(GBM_BO_IMPORT_FD_MODIFIER) rejecting modifier == 0 ("modifier is 0") by falling back to GBM_BO_IMPORT_FD for single-plane linear/invalid-modifier buffers in hisi-dpu_gbm.so.
+- Fix devices=all regex in maleoon910-verify and preserve unchanged Flatpak GL stamp during offline RPM upgrades.
+
 * Tue Dec 08 2026 maleoon910-wayland-compat contributors - 1.2.0-1
 - Add NVIDIA-style standard Flatpak GL extension support (runtime/org.freedesktop.Platform.GL.host/aarch64/1.4), automatically mounted by upstream Flatpak with zero FLATPAK_GL_DRIVERS overrides.
 - Add dual-mode dlopen fallback and $ORIGIN/$ORIGIN/.. RPATH to libEGL_maleoon910.so.0 and hisi-dpu_gbm.so so identical plugin binaries work both on host Fedora and inside Flatpak sandboxes.

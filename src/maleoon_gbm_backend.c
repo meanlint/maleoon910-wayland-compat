@@ -30,6 +30,28 @@
 #define DRM_CLOEXEC            O_CLOEXEC
 #define DRM_RDWR               O_RDWR
 
+#define GBM_BO_IMPORT_FD          0x5503
+#define GBM_BO_IMPORT_FD_MODIFIER 0x5504
+
+struct maleoon_gbm_import_fd_data {
+    int fd;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t format;
+};
+
+struct maleoon_gbm_import_fd_modifier_data {
+    uint32_t width;
+    uint32_t height;
+    uint32_t format;
+    uint32_t num_fds;
+    int fds[4];
+    int strides[4];
+    int offsets[4];
+    uint64_t modifier;
+};
+
 #define FOURCC(a, b, c, d) \
     ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
 
@@ -211,8 +233,42 @@ static struct gbm_bo *m_bo_create(struct gbm_device *gbm, uint32_t width, uint32
 static struct gbm_bo *m_bo_import(struct gbm_device *gbm, uint32_t type, void *buffer, uint32_t usage) {
     struct maleoon_gbm_device *d = (struct maleoon_gbm_device *)gbm;
     void *(*fn)(void *, uint32_t, void *, uint32_t) = REAL(gbm_bo_import);
-    if (!d || !d->hisi_dev || !fn) return NULL;
-    void *hbo = fn(d->hisi_dev, type, buffer, usage);
+    if (!d || !d->hisi_dev || !fn || !buffer) return NULL;
+    void *hbo = NULL;
+
+    /*
+     * libGFX_hisi's gbm_bo_import(GBM_BO_IMPORT_FD_MODIFIER) explicitly rejects
+     * modifier == 0 ("modifier is 0" -> NULL), breaking Chromium/Electron Ozone
+     * Wayland (e.g. Antigravity / VS Code) when importing linear DMA-BUFs.
+     * Its GBM_BO_IMPORT_FD path handles single-plane linear buffers cleanly.
+     */
+    if (type == GBM_BO_IMPORT_FD_MODIFIER) {
+        const struct maleoon_gbm_import_fd_modifier_data *md =
+            (const struct maleoon_gbm_import_fd_modifier_data *)buffer;
+        if (md->num_fds == 1 && md->offsets[0] == 0 &&
+            (md->modifier == DRM_FORMAT_MOD_LINEAR || md->modifier == DRM_FORMAT_MOD_INVALID)) {
+            struct maleoon_gbm_import_fd_data fd_data;
+            fd_data.fd = md->fds[0];
+            fd_data.width = md->width;
+            fd_data.height = md->height;
+            fd_data.stride = (uint32_t)md->strides[0];
+            fd_data.format = normalize_fmt(md->format);
+            hbo = fn(d->hisi_dev, GBM_BO_IMPORT_FD, &fd_data, usage);
+            if (dbg()) {
+                fprintf(stderr, "[GBM-MALEOON] bo_import FD_MODIFIER(mod=0x%llx) -> FD fallback %dx%d fmt=0x%x stride=%u -> %p\n",
+                        (unsigned long long)md->modifier, fd_data.width, fd_data.height,
+                        fd_data.format, fd_data.stride, hbo);
+            }
+        }
+    } else if (type == GBM_BO_IMPORT_FD) {
+        struct maleoon_gbm_import_fd_data fd_data = *(const struct maleoon_gbm_import_fd_data *)buffer;
+        fd_data.format = normalize_fmt(fd_data.format);
+        hbo = fn(d->hisi_dev, GBM_BO_IMPORT_FD, &fd_data, usage);
+    }
+
+    if (!hbo) {
+        hbo = fn(d->hisi_dev, type, buffer, usage);
+    }
     if (!hbo) return NULL;
     struct maleoon_gbm_bo *w = wrap_hisi_bo(gbm, hbo, 0);
     if (!w) {

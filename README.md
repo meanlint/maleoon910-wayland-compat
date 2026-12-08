@@ -22,7 +22,7 @@
 2. **原生 Mesa GBM 后端插件（`src/maleoon_gbm_backend.c` → `/usr/lib64/gbm/hisi-dpu_gbm.so`）**
    - 实现标准版本化 Mesa GBM Backend ABI v1（`gbmint_get_backend`，与 NVIDIA `nvidia-drm_gbm.so` 相同机制）。
    - 当任意进程（`kwin_wayland`、`Plasma Login`、`QtWebEngine` / Chromium / Electron、`xdg-desktop-portal`）通过系统原生 `/usr/lib64/libgbm.so.1` 打开内核驱动名为 `hisi-dpu` 的 DRM 节点时，系统 `libgbm.so.1` 自动加载 `hisi-dpu_gbm.so`。
-   - 补齐 `DRM_FORMAT_MOD_INVALID` 回退、HEBC 2-plane 平面数查询、`drmPrimeHandleToFD` 回退及 `gbm_surface` 前缓冲 `user_data` 跨帧持久化（兼容 KWin `DrmFramebuffer` 缓存）。
+   - 补齐 `DRM_FORMAT_MOD_INVALID` 回退、HEBC 2-plane 平面数查询、`drmPrimeHandleToFD` 回退、`gbm_surface` 前缓冲 `user_data` 跨帧持久化（兼容 KWin `DrmFramebuffer` 缓存），以及 `gbm_bo_import(GBM_BO_IMPORT_FD_MODIFIER)` 对线性 `modifier == 0` 缓冲自动回退 `GBM_BO_IMPORT_FD`（绕过 `libGFX_hisi` 拒绝 `modifier is 0` 导致 Chromium / Electron Ozone Wayland 应用黑屏无画面的缺陷）。
    - 彻底消除 QtWebEngine / Chromium `NativePixmap` 分配失败崩溃，**不再需要 `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu-compositing`**。
 3. **私有 Wayland 缓冲协议零拷贝桥接（`src/maleoon_wl_bridge.c` → `/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so`）**
    - 因现代合成器（KWin 6）移除了旧版 `wl_drm`，客户端仍需通过 `LD_PRELOAD` 加载该桥接库，将 `libGFX_hisi` 发出的私有 `maleoon_buffer_sharing` (v5) 协议实时翻译为标准 `zwp_linux_dmabuf_v1`（含华为 HEBC 32×4 双平面 modifier `0x0900000000000002` 布局还原），实现客户端到合成器零拷贝提交。
@@ -64,7 +64,7 @@
 | **`kwin_wayland` 合成器 / Plasma Login** | **硬件加速** | 原生 GLVND + `hisi-dpu_gbm.so`，零 `LD_LIBRARY_PATH`，保留 `cap_sys_nice+ep` |
 | **`plasmashell` / Qt6 Quick / Kirigami** | **硬件加速** | Maleoon 910 GLES 3.2 + HEBC 双平面零拷贝 DMA-BUF |
 | **原生未修改 Firefox** | **硬件加速** | 零 `about:config` 修改、零包装脚本，开箱即得 **硬件 WebRender + WebGL 2.0 / 1.0** |
-| **QtWebEngine 6.11（如 Falkon 等）** | **硬件加速** | 原生 `hisi-dpu_gbm.so` 支持完整 **GPU 合成 + WebGL 2.0 / 1.0**，无需 `--disable-gpu-compositing` |
+| **QtWebEngine 6.11 / Electron / Chromium (Wayland)** | **硬件加速** | 原生 `hisi-dpu_gbm.so` 支持完整 **GPU 合成 + WebGL 2.0 / 1.0**（已实测 Falkon 与 Antigravity，无需 `--disable-gpu-compositing`） |
 | **GTK4 / GSK 应用** | **硬件加速** | Maleoon 910 GLES 3.2 + HEBC 双平面零拷贝 DMA-BUF |
 | **Flatpak 沙箱应用（GTK4 / Qt / Vulkan）** | **硬件加速** | 自动挂载标准 `org.freedesktop.Platform.GL.host//1.4` 扩展（EGL/GLES 3.2、GBM `hisi-dpu`、Vulkan `Maleoon 910` 全部就绪，已实测 `Flatseal` / GNOME 50） |
 | **Vulkan 1.2 应用（X11 & Wayland）** | **硬件加速** | 通过 `/etc/vulkan/icd.d/maleoon_vulkan.json` 直接调用 `libhvgr.so` |
