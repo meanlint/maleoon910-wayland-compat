@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.1
+Version:        1.2.2
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -72,6 +72,7 @@ chmod 755 %{buildroot}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.s
 
 install -Dm755 scripts/verify.sh %{buildroot}/usr/bin/maleoon910-verify
 install -Dm755 scripts/sync-flatpak-gl.sh %{buildroot}/usr/libexec/maleoon910-sync-flatpak-gl
+install -Dm755 scripts/plasma-keyboard-wrapper.sh %{buildroot}/usr/libexec/maleoon910-plasma-keyboard
 install -Dm644 config/systemd-system/maleoon910-flatpak-gl.service %{buildroot}/usr/lib/systemd/system/maleoon910-flatpak-gl.service
 mkdir -p %{buildroot}/var/lib/maleoon910-wayland-compat
 install -Dm644 README.md %{buildroot}/usr/share/doc/%{name}/README.md
@@ -129,6 +130,7 @@ fi
 %doc /usr/share/doc/%{name}/README.md
 /usr/bin/maleoon910-verify
 /usr/libexec/maleoon910-sync-flatpak-gl
+/usr/libexec/maleoon910-plasma-keyboard
 /usr/lib/systemd/system/maleoon910-flatpak-gl.service
 %dir /var/lib/maleoon910-wayland-compat
 /vendor/firmware/jmcp_riscv_cf.bin
@@ -150,6 +152,9 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Tue Dec 08 2026 maleoon910-wayland-compat contributors - 1.2.2-1
+- Fix Plasma Login Manager virtual keyboard (plasma-keyboard) crashing 5x on boot with EGL_NOT_INITIALIZED (0x3001) and filling /var/lib/systemd/coredump: because kwin_wayland carries cap_sys_nice=ep (AT_SECURE=1), glibc strips LD_PRELOAD before KWin spawns --inputmethod; ship /usr/libexec/maleoon910-plasma-keyboard wrapper and point plasma-login-kwin_wayland.service drop-in to it.
+
 * Tue Dec 08 2026 maleoon910-wayland-compat contributors - 1.2.1-1
 - Fix blank/black window in Chromium/Electron Ozone Wayland apps (such as Antigravity and VS Code): work around libGFX_hisi's gbm_bo_import(GBM_BO_IMPORT_FD_MODIFIER) rejecting modifier == 0 ("modifier is 0") by falling back to GBM_BO_IMPORT_FD for single-plane linear/invalid-modifier buffers in hisi-dpu_gbm.so.
 - Fix devices=all regex in maleoon910-verify and preserve unchanged Flatpak GL stamp during offline RPM upgrades.

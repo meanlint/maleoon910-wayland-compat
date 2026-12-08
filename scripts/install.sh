@@ -71,6 +71,7 @@ done
 chmod 755 "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh"
 install -Dm755 "$REPO_DIR/scripts/verify.sh" "${TARGET}/usr/bin/maleoon910-verify"
 install -Dm755 "$REPO_DIR/scripts/sync-flatpak-gl.sh" "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl"
+install -Dm755 "$REPO_DIR/scripts/plasma-keyboard-wrapper.sh" "${TARGET}/usr/libexec/maleoon910-plasma-keyboard"
 install -Dm644 "$REPO_DIR/config/systemd-system/maleoon910-flatpak-gl.service" "${TARGET}/usr/lib/systemd/system/maleoon910-flatpak-gl.service"
 mkdir -p "${TARGET}/etc/systemd/system/multi-user.target.wants"
 ln -sf /usr/lib/systemd/system/maleoon910-flatpak-gl.service \
@@ -101,6 +102,6 @@ else
 fi
 
 echo ""
-echo "安装完成（v1.2.1 原生 GLVND + GBM + Flatpak GL 扩展架构，全程零 LD_LIBRARY_PATH）！"
+echo "安装完成（v1.2.2 原生 GLVND + GBM + Flatpak GL 扩展架构，全程零 LD_LIBRARY_PATH）！"
 echo "重新登录或重启进入 KDE Plasma (Wayland) 即可生效。"
 echo "验证命令: maleoon910-verify"

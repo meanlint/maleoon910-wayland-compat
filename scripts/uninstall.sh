@@ -26,6 +26,7 @@ rm -f \
     "${TARGET}/etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service" \
     "${TARGET}/usr/lib/systemd/system/maleoon910-flatpak-gl.service" \
     "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl" \
+    "${TARGET}/usr/libexec/maleoon910-plasma-keyboard" \
     "${TARGET}/usr/lib64/libEGL_maleoon910.so.0" \
     "${TARGET}/usr/lib64/gbm/hisi-dpu_gbm.so" \
     "${TARGET}/usr/share/glvnd/egl_vendor.d/10_maleoon910.json" \
