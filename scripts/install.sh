@@ -63,15 +63,21 @@ install -Dm755 "$REPO_DIR/build/libmaleoon_wl_shim.so" "${TARGET}/usr/lib64/male
 install -Dm755 "$REPO_DIR/build/libmaleoon_wl_bridge.so" "${TARGET}/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so"
 cp -a "$REPO_DIR/src/"*.c "$REPO_DIR/src/"*.h "$REPO_DIR/Makefile" "${TARGET}/usr/lib64/maleoon910-gles/src/"
 
-echo "[4/5] 安装 Vulkan ICD、udev 规则与 KDE Plasma Wayland 配置..."
-mkdir -p "${TARGET}/etc"
+echo "[4/5] 安装 Vulkan ICD、udev 规则、Flatpak GL 同步工具与 KDE Plasma Wayland 配置..."
+mkdir -p "${TARGET}/etc" "${TARGET}/var/lib/maleoon910-wayland-compat"
 for d in environment.d ld.so.conf.d profile.d systemd udev vulkan xdg; do
     cp -a "$REPO_DIR/config/$d" "${TARGET}/etc/"
 done
 chmod 755 "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh"
 install -Dm755 "$REPO_DIR/scripts/verify.sh" "${TARGET}/usr/bin/maleoon910-verify"
+install -Dm755 "$REPO_DIR/scripts/sync-flatpak-gl.sh" "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl"
+install -Dm644 "$REPO_DIR/config/systemd-system/maleoon910-flatpak-gl.service" "${TARGET}/usr/lib/systemd/system/maleoon910-flatpak-gl.service"
+mkdir -p "${TARGET}/etc/systemd/system/multi-user.target.wants"
+ln -sf /usr/lib/systemd/system/maleoon910-flatpak-gl.service \
+    "${TARGET}/etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service"
+rm -f "${TARGET}/var/lib/maleoon910-wayland-compat/flatpak-gl.stamp"
 
-echo "[5/5] 刷新动态库缓存、udev 规则并恢复 kwin_wayland 能力位..."
+echo "[5/5] 刷新动态库缓存、udev 规则、恢复 kwin_wayland 能力位并同步 Flatpak GL 扩展..."
 if [ -z "$TARGET" ]; then
     ldconfig
     if command -v udevadm >/dev/null 2>&1; then
@@ -83,6 +89,7 @@ if [ -z "$TARGET" ]; then
             setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
         fi
     fi
+    /usr/libexec/maleoon910-sync-flatpak-gl install --rpm-hook || true
 else
     chroot "$TARGET" /sbin/ldconfig 2>/dev/null || true
     if [ -x "${TARGET}/usr/bin/kwin_wayland" ] && command -v setcap >/dev/null 2>&1; then
@@ -90,9 +97,10 @@ else
             setcap cap_sys_nice+ep "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true
         fi
     fi
+    echo "提示: 跨分区安装已启用 maleoon910-flatpak-gl.service，首次开机进入目标系统后将自动同步 Flatpak GL 扩展。"
 fi
 
 echo ""
-echo "安装完成（v1.1.0 原生 GLVND + GBM 插件架构，全程零 LD_LIBRARY_PATH）！"
+echo "安装完成（v1.2.0 原生 GLVND + GBM + Flatpak GL 扩展架构，全程零 LD_LIBRARY_PATH）！"
 echo "重新登录或重启进入 KDE Plasma (Wayland) 即可生效。"
 echo "验证命令: maleoon910-verify"

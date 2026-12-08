@@ -1,6 +1,6 @@
 # maleoon910-wayland-compat
 
-适用于 **麒麟 9000C（Maleoon 910 GPU + `hisi-dpu` DRM）** 的开源原生 **GLVND EGL Vendor ICD**、**Mesa GBM 后端插件** 与 **零拷贝 Wayland 协议桥接层**，让现代 Linux 发行版（如 Fedora 42–45、Debian、Ubuntu、Arch Linux ARM）上的 **KDE Plasma 6 (Wayland)**、**Plasma Login Manager**、**Qt6 / QtWebEngine**、**GTK4** 与 **原生未修改 Firefox** 全部开箱使用 Maleoon 910 硬件加速，**全程零 `LD_LIBRARY_PATH` 覆盖、不覆盖系统任何 Mesa / GLVND 文件、不修改任何应用启动脚本，也不剥离 `kwin_wayland` 的 `cap_sys_nice` 实时调度能力位**。
+适用于 **麒麟 9000C（Maleoon 910 GPU + `hisi-dpu` DRM）** 的开源原生 **GLVND EGL Vendor ICD**、**Mesa GBM 后端插件**、**零拷贝 Wayland 协议桥接层** 与 **标准 Flatpak GL 扩展**，让现代 Linux 发行版（如 Fedora 42–45、Debian、Ubuntu、Arch Linux ARM）上的 **KDE Plasma 6 (Wayland)**、**Plasma Login Manager**、**Qt6 / QtWebEngine**、**GTK4**、**原生未修改 Firefox** 与 **Flatpak 沙箱应用** 全部开箱使用 Maleoon 910 硬件加速，**全程零 `LD_LIBRARY_PATH` 覆盖、不覆盖系统任何 Mesa / GLVND 文件、不修改任何应用启动脚本，也不剥离 `kwin_wayland` 的 `cap_sys_nice` 实时调度能力位**。
 
 > **免责声明 / Legal Notice**
 > - 本项目为非官方独立开源互操作兼容层（MIT License），与华为技术有限公司及麒麟软件有限公司无任何关联。
@@ -9,9 +9,9 @@
 
 ---
 
-## 工作原理（v1.1.0 原生插件架构）
+## 工作原理（v1.2.0 原生插件 + Flatpak GL 扩展架构）
 
-华为 Maleoon 910 的原厂闭源用户态驱动（`libGFX_hisi.so.0.8.0` / `libhvgr.so`）最初面向旧版 Wayland/UKUI 环境构建。v1.1.0 彻底放弃了容易与 Mesa/GLX 冲突的 `LD_LIBRARY_PATH` 覆盖，改用 Linux 标准图形插件接口无缝接入系统原生图形栈：
+华为 Maleoon 910 的原厂闭源用户态驱动（`libGFX_hisi.so.0.8.0` / `libhvgr.so`）最初面向旧版 Wayland/UKUI 环境构建。本项目彻底放弃了容易与 Mesa/GLX 冲突的 `LD_LIBRARY_PATH` 覆盖，改用 Linux 标准图形插件接口与标准 Flatpak GL 扩展无缝接入系统图形栈：
 
 1. **原生 GLVND EGL Vendor ICD（`src/maleoon_glvnd_egl.c` → `/usr/lib64/libEGL_maleoon910.so.0` + `/usr/share/glvnd/egl_vendor.d/10_maleoon910.json`）**
    - 直接接入系统 `libglvnd`（原生 `libEGL.so.1`、`libGLESv2.so.2`、`libGL.so.1`、`libGLdispatch.so.0`），优先级排在 `50_mesa.json` 之前。
@@ -28,7 +28,11 @@
    - 因现代合成器（KWin 6）移除了旧版 `wl_drm`，客户端仍需通过 `LD_PRELOAD` 加载该桥接库，将 `libGFX_hisi` 发出的私有 `maleoon_buffer_sharing` (v5) 协议实时翻译为标准 `zwp_linux_dmabuf_v1`（含华为 HEBC 32×4 双平面 modifier `0x0900000000000002` 布局还原），实现客户端到合成器零拷贝提交。
    - 重定向 `drmOpen(NULL, "dpu_drm")` 至 `/dev/dri/renderD128` 绕过非 root `DRM_MASTER` 认证限制；兼容 `dlopen(..., RTLD_LOCAL)` 加载 Wayland 的插件程序（如 `fcitx5`）。
    - 内置 `wl_proxy` 延迟销毁引用计数与 LIFO `atexit()` 退出期保护，根除 `libGFX_hisi` 析构函数在 `wl_display_disconnect()` 之后触发 UAF 段错误的问题（从而使原生 Firefox `gfxtest` 正常返回 0 并开箱启用硬件 WebRender + WebGL 1/2）。
-4. **KWin / `hisi-dpu` / Xwayland 最小化配置（`config/`）**
+4. **类 NVIDIA 标准 Flatpak GL 扩展（`scripts/sync-flatpak-gl.sh` → `runtime/org.freedesktop.Platform.GL.host/aarch64/1.4`）**
+   - 利用上游 Flatpak 内置的 `active-gl-driver = ["default", "host"]` 自动发现机制，本地就地打包并安装标准扩展 `org.freedesktop.Platform.GL.host//1.4`，**无需设置 `FLATPAK_GL_DRIVERS`**，所有 Freedesktop / GNOME / KDE Runtime 自动合并 `glvnd/egl_vendor.d`、`lib/gbm` 与 `vulkan/icd.d`。
+   - `libEGL_maleoon910.so.0` 与 `hisi-dpu_gbm.so` 内置宿主机绝对路径 → `$ORIGIN` / `$ORIGIN/..` soname 双模式 `dlopen` 回退，同一份插件二进制同时服务宿主机与 Flatpak 沙箱。
+   - RPM `%posttrans`、`%filetriggerin -- /usr/bin/flatpak` 与 systemd 首次启动服务（`maleoon910-flatpak-gl.service`）自动完成扩展安装/升级及系统级 `flatpak override --system`（默认自动启用 `--device=all` 以暴露 `/dev/hvgr0`，并注入沙箱内 `libmaleoon_wl_bridge.so`），卸载 RPM 时自动清理。
+5. **KWin / `hisi-dpu` / Xwayland 最小化配置（`config/`）**
    - **`KWIN_DRM_USE_MODIFIERS=0`**：解决 `hisi-dpu` 内核驱动声明 `ADDFB2_MODIFIERS` 但平面 `IN_FORMATS` 列表为空导致的 KWin 6 黑屏问题。
    - **`KWIN_COMPOSE=O2ES` 与 `KWIN_DISABLE_VULKAN=1`**：强制 KWin 合成器使用 Maleoon 910 GLES 3.2，防止抢占 `/dev/dri/card0`（不影响客户端应用正常使用 Vulkan 1.2）。
    - **`XWAYLAND_NO_GLAMOR=1`**：上游发行版 `Xwayland` 缺少华为/麒麟原厂 `glamor_get_soc_type` 补丁，使用 `wl_shm` 提交可彻底避免 24-bit `XR24` X11 窗口（如蓝信等）花屏，同时 X11 3D/GLX/EGL 应用通过 GLVND 自动走 Mesa `llvmpipe`（OpenGL 4.6）。
@@ -62,6 +66,7 @@
 | **原生未修改 Firefox** | **硬件加速** | 零 `about:config` 修改、零包装脚本，开箱即得 **硬件 WebRender + WebGL 2.0 / 1.0** |
 | **QtWebEngine 6.11（如 Falkon 等）** | **硬件加速** | 原生 `hisi-dpu_gbm.so` 支持完整 **GPU 合成 + WebGL 2.0 / 1.0**，无需 `--disable-gpu-compositing` |
 | **GTK4 / GSK 应用** | **硬件加速** | Maleoon 910 GLES 3.2 + HEBC 双平面零拷贝 DMA-BUF |
+| **Flatpak 沙箱应用（GTK4 / Qt / Vulkan）** | **硬件加速** | 自动挂载标准 `org.freedesktop.Platform.GL.host//1.4` 扩展（EGL/GLES 3.2、GBM `hisi-dpu`、Vulkan `Maleoon 910` 全部就绪，已实测 `Flatseal` / GNOME 50） |
 | **Vulkan 1.2 应用（X11 & Wayland）** | **硬件加速** | 通过 `/etc/vulkan/icd.d/maleoon_vulkan.json` 直接调用 `libhvgr.so` |
 | **`Xwayland`（2D X11 & GLX/X11-EGL）** | **兼容稳定** | 2D 走 `XWAYLAND_NO_GLAMOR=1`（无花屏），X11 GLX / EGL / Surfaceless 自动无缝回落系统 Mesa OpenGL 4.6 |
 | **强依赖桌面 OpenGL 的 Wayland 应用（如 OBS）** | **标准 GLVND 切换** | 无需劫持脚本，可用 `__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json` 或 `QT_QPA_PLATFORM=xcb` 直接切换 Mesa |
@@ -137,6 +142,12 @@ vulkaninfo --summary
 - **单应用强制切回 Mesa**：用标准 GLVND 变量即可，无需任何包装脚本：
   ```bash
   __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json <应用>
+  ```
+- **Flatpak GL 扩展手动管理**（通常由 RPM / 首次开机服务自动完成）：
+  ```bash
+  /usr/libexec/maleoon910-sync-flatpak-gl status
+  sudo /usr/libexec/maleoon910-sync-flatpak-gl install --force
+  # 若不希望全局放行 --device=all，可改用 --no-device-all 后对单个应用单独 flatpak override --device=all <app-id>
   ```
 - **仅临时关闭客户端协议桥接（保留 KWin 硬合成）**：`sudo rm -f /etc/xdg/plasma-workspace/env/90-maleoon910.sh`
 - **完整卸载**：

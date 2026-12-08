@@ -16,8 +16,16 @@ while [ $# -gt 0 ]; do
 done
 TARGET="${TARGET%/}"
 
-echo "[1/3] 移除 GLVND / GBM 插件、Plasma Wayland 配置与 udev/Vulkan 规则..."
+echo "[1/3] 卸载 Flatpak GL 扩展并移除 GLVND / GBM 插件、Plasma Wayland 配置与 udev/Vulkan 规则..."
+if [ -z "$TARGET" ] && [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
+    /usr/libexec/maleoon910-sync-flatpak-gl uninstall --rpm-hook || true
+elif [ -n "$TARGET" ] && [ -x "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl" ]; then
+    chroot "$TARGET" /usr/libexec/maleoon910-sync-flatpak-gl uninstall --rpm-hook 2>/dev/null || true
+fi
 rm -f \
+    "${TARGET}/etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service" \
+    "${TARGET}/usr/lib/systemd/system/maleoon910-flatpak-gl.service" \
+    "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl" \
     "${TARGET}/usr/lib64/libEGL_maleoon910.so.0" \
     "${TARGET}/usr/lib64/gbm/hisi-dpu_gbm.so" \
     "${TARGET}/usr/share/glvnd/egl_vendor.d/10_maleoon910.json" \
@@ -38,8 +46,9 @@ rmdir \
     "${TARGET}/etc/systemd/user/plasma-login.service.d" \
     "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d" 2>/dev/null || true
 
-echo "[2/3] 移除隔离目录、工具脚本与 GPU 固件..."
-rm -rf "${TARGET}/usr/lib64/maleoon910-gles" "${TARGET}/usr/lib64/maleoon910" "${TARGET}/usr/share/maleoon910-wayland-compat"
+echo "[2/3] 移除隔离目录、状态目录、工具脚本与 GPU 固件..."
+rm -rf "${TARGET}/usr/lib64/maleoon910-gles" "${TARGET}/usr/lib64/maleoon910" \
+    "${TARGET}/usr/share/maleoon910-wayland-compat" "${TARGET}/var/lib/maleoon910-wayland-compat"
 rm -f "${TARGET}/usr/bin/maleoon910-verify" "${TARGET}/vendor/firmware/jmcp_riscv_cf.bin"
 
 echo "[3/3] 刷新动态库缓存..."

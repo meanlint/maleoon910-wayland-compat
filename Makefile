@@ -6,7 +6,7 @@ RUNTIME_MALEOON_DIR ?= /usr/lib64/maleoon910
 RUNTIME_SHIM_DIR ?= /usr/lib64/maleoon910-gles
 
 PLUGIN_LDFLAGS = -ldl -lpthread -Wl,-z,nodelete \
-                 -Wl,-rpath,$(RUNTIME_MALEOON_DIR):$(RUNTIME_SHIM_DIR)
+                 -Wl,-rpath,'$(RUNTIME_MALEOON_DIR):$(RUNTIME_SHIM_DIR):$$ORIGIN:$$ORIGIN/..'
 
 TARGETS = \
 	$(BUILD_DIR)/libmaleoon_wl_shim.so \

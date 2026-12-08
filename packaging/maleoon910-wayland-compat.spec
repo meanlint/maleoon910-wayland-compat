@@ -8,9 +8,9 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.1.0
+Version:        1.2.0
 Release:        1%{?dist}
-Summary:        Kirin 9000C Maleoon 910 GPU native GLVND & Mesa GBM Wayland compatibility layer
+Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
 ExclusiveArch:  aarch64
 Source0:        maleoon910-wayland-compat-%{version}-local.tar.gz
@@ -27,16 +27,17 @@ Requires:       libdrm
 Locally built package combining user-extracted Huawei Maleoon 910 GPU userspace
 libraries and firmware with a native GLVND EGL Vendor ICD
 (/usr/lib64/libEGL_maleoon910.so.0 + /usr/share/glvnd/egl_vendor.d/10_maleoon910.json),
-a native Mesa GBM backend plugin (/usr/lib64/gbm/hisi-dpu_gbm.so), and a
-zero-copy Wayland protocol bridge (maleoon_buffer_sharing v5 <->
-zwp_linux_dmabuf_v1 with HEBC 2-plane layout).
+a native Mesa GBM backend plugin (/usr/lib64/gbm/hisi-dpu_gbm.so), a zero-copy
+Wayland protocol bridge (maleoon_buffer_sharing v5 <-> zwp_linux_dmabuf_v1 with
+HEBC 2-plane layout), and an NVIDIA-style standard Flatpak GL extension
+(runtime/org.freedesktop.Platform.GL.host/aarch64/1.4).
 
 Enables hardware acceleration across KDE Plasma Wayland (kwin_wayland, Plasma
 Login Manager, plasmashell, Qt6, QtWebEngine, GTK4, stock Firefox WebRender &
-WebGL 1/2) and Vulkan 1.2 with zero LD_LIBRARY_PATH overrides, while seamlessly
-allowing X11/Xwayland/Surfaceless EGL and GLX clients to fall through to system
-Mesa without overwriting any system Mesa/GLVND files or stripping kwin_wayland
-capabilities.
+WebGL 1/2), Flatpak applications (EGL/GLES 3.2, GBM, Vulkan), and Vulkan 1.2
+with zero LD_LIBRARY_PATH overrides, while seamlessly allowing X11/Xwayland/
+Surfaceless EGL and GLX clients to fall through to system Mesa without
+overwriting any system Mesa/GLVND files or stripping kwin_wayland capabilities.
 
 %prep
 %setup -q -n maleoon910-wayland-compat-%{version}
@@ -70,6 +71,9 @@ done
 chmod 755 %{buildroot}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh
 
 install -Dm755 scripts/verify.sh %{buildroot}/usr/bin/maleoon910-verify
+install -Dm755 scripts/sync-flatpak-gl.sh %{buildroot}/usr/libexec/maleoon910-sync-flatpak-gl
+install -Dm644 config/systemd-system/maleoon910-flatpak-gl.service %{buildroot}/usr/lib/systemd/system/maleoon910-flatpak-gl.service
+mkdir -p %{buildroot}/var/lib/maleoon910-wayland-compat
 install -Dm644 README.md %{buildroot}/usr/share/doc/%{name}/README.md
 install -Dm644 LICENSE %{buildroot}/usr/share/licenses/%{name}/LICENSE
 
@@ -85,6 +89,38 @@ if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
         setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
     fi
 fi
+# Enable first-boot Flatpak GL extension sync service (runs only when stamp is absent)
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl enable maleoon910-flatpak-gl.service >/dev/null 2>&1 || true
+else
+    mkdir -p /etc/systemd/system/multi-user.target.wants
+    ln -sf /usr/lib/systemd/system/maleoon910-flatpak-gl.service \
+        /etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service
+fi
+
+%posttrans
+# Force re-sync on install/upgrade; runs immediately on live systems and defers
+# cleanly to maleoon910-flatpak-gl.service on offline/chroot installs.
+rm -f /var/lib/maleoon910-wayland-compat/flatpak-gl.stamp
+if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
+    /usr/libexec/maleoon910-sync-flatpak-gl install --rpm-hook || true
+fi
+
+%filetriggerin -- /usr/bin/flatpak
+if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
+    /usr/libexec/maleoon910-sync-flatpak-gl install --rpm-hook || true
+fi
+
+%preun
+if [ "$1" -eq 0 ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl disable maleoon910-flatpak-gl.service >/dev/null 2>&1 || true
+    fi
+    rm -f /etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service
+    if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
+        /usr/libexec/maleoon910-sync-flatpak-gl uninstall --rpm-hook || true
+    fi
+fi
 
 %postun
 /sbin/ldconfig
@@ -93,6 +129,9 @@ fi
 %license /usr/share/licenses/%{name}/LICENSE
 %doc /usr/share/doc/%{name}/README.md
 /usr/bin/maleoon910-verify
+/usr/libexec/maleoon910-sync-flatpak-gl
+/usr/lib/systemd/system/maleoon910-flatpak-gl.service
+%dir /var/lib/maleoon910-wayland-compat
 /vendor/firmware/jmcp_riscv_cf.bin
 /usr/lib64/libEGL_maleoon910.so.0
 /usr/lib64/gbm/hisi-dpu_gbm.so
@@ -112,6 +151,11 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Tue Dec 08 2026 maleoon910-wayland-compat contributors - 1.2.0-1
+- Add NVIDIA-style standard Flatpak GL extension support (runtime/org.freedesktop.Platform.GL.host/aarch64/1.4), automatically mounted by upstream Flatpak with zero FLATPAK_GL_DRIVERS overrides.
+- Add dual-mode dlopen fallback and $ORIGIN/$ORIGIN/.. RPATH to libEGL_maleoon910.so.0 and hisi-dpu_gbm.so so identical plugin binaries work both on host Fedora and inside Flatpak sandboxes.
+- Ship /usr/libexec/maleoon910-sync-flatpak-gl and maleoon910-flatpak-gl.service: RPM %posttrans and %filetriggerin -- /usr/bin/flatpak automatically sync the Flatpak GL extension and system-wide flatpak override (--device=all and LD_PRELOAD bridge), while offline/chroot installs defer cleanly to first boot and %preun removes everything cleanly on uninstall.
+- Add Flatpak GL extension and global override checks to maleoon910-verify.
 * Tue Dec 08 2026 maleoon910-wayland-compat contributors - 1.1.0-1
 - Replace LD_LIBRARY_PATH EGL/GLES/GBM/wayland-egl shadowing with native GLVND EGL Vendor ICD (/usr/lib64/libEGL_maleoon910.so.0 + /usr/share/glvnd/egl_vendor.d/10_maleoon910.json) and native Mesa GBM backend plugin (/usr/lib64/gbm/hisi-dpu_gbm.so).
 - Completely eliminate LD_LIBRARY_PATH across the entire desktop stack (including kwin_wayland and Plasma Login Manager) and restore stock kwin_wayland cap_sys_nice+ep.

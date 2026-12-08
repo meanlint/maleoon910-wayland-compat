@@ -11,7 +11,7 @@ pass() { printf '[PASS] %s\n' "$1"; PASS=$((PASS + 1)); }
 warn() { printf '[WARN] %s\n' "$1"; WARN=$((WARN + 1)); }
 fail() { printf '[FAIL] %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
-echo "=== Maleoon 910 Wayland Compat Self-Check (v1.1.0 GLVND + Native GBM) ==="
+echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.0 GLVND + Native GBM + Flatpak GL) ==="
 
 # 1. Kernel & device nodes
 echo "Kernel: $(uname -r)"
@@ -69,7 +69,7 @@ fi
 if [ -z "${LD_LIBRARY_PATH:-}" ]; then
     pass "LD_LIBRARY_PATH is unset (pure GLVND + native GBM mode)"
 else
-    warn "LD_LIBRARY_PATH is set ($LD_LIBRARY_PATH); not needed in v1.1.0"
+    warn "LD_LIBRARY_PATH is set ($LD_LIBRARY_PATH); not needed in v1.1+"
 fi
 
 case ":${LD_PRELOAD:-}:" in
@@ -139,6 +139,22 @@ if command -v vulkaninfo >/dev/null 2>&1; then
         pass "vulkaninfo reports Maleoon 910"
     else
         warn "vulkaninfo did not report Maleoon 910"
+    fi
+fi
+
+# 6. Flatpak GL extension & system override
+if command -v flatpak >/dev/null 2>&1; then
+    if flatpak info --system runtime/org.freedesktop.Platform.GL.host/aarch64/1.4 >/dev/null 2>&1; then
+        pass "Flatpak GL extension runtime/org.freedesktop.Platform.GL.host/aarch64/1.4 installed"
+    else
+        warn "Flatpak GL extension not synced yet (run: sudo /usr/libexec/maleoon910-sync-flatpak-gl install)"
+    fi
+    if [ -f /var/lib/flatpak/overrides/global ] && \
+       grep -qF 'LD_PRELOAD=/usr/lib/aarch64-linux-gnu/GL/host/lib/libmaleoon_wl_bridge.so' /var/lib/flatpak/overrides/global 2>/dev/null && \
+       grep -qE '^devices=.*(^|;)all(;|$)' /var/lib/flatpak/overrides/global 2>/dev/null; then
+        pass "Flatpak global override configured (--device=all + Wayland bridge LD_PRELOAD)"
+    else
+        warn "Flatpak global override not configured yet (run: sudo /usr/libexec/maleoon910-sync-flatpak-gl install)"
     fi
 fi
 
