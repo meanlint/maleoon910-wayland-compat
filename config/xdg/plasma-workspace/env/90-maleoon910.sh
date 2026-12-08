@@ -11,4 +11,8 @@ if [ "${XDG_SESSION_TYPE:-}" = "wayland" ] && [ -e /dev/hvgr0 ] && [ -f /usr/lib
         *) export LD_PRELOAD="/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
     esac
     export QSG_RHI_BACKEND=opengl
+    case " ${QTWEBENGINE_CHROMIUM_FLAGS:-} " in
+        *" --disable-gpu-compositing "*) ;;
+        *) export QTWEBENGINE_CHROMIUM_FLAGS="${QTWEBENGINE_CHROMIUM_FLAGS:+$QTWEBENGINE_CHROMIUM_FLAGS }--disable-gpu-compositing" ;;
+    esac
 fi

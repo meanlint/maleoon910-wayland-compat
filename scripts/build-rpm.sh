@@ -21,7 +21,7 @@ trap "rm -rf \"$WORK\"" EXIT
 mkdir -p "$WORK"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 STAGE="$WORK/maleoon910-wayland-compat-$VERSION"
 mkdir -p "$STAGE"
-cp -a "$REPO_DIR"/{LICENSE,README.md,Makefile,src,config,blobs} "$STAGE/"
+cp -a "$REPO_DIR"/{LICENSE,README.md,Makefile,src,config,scripts,blobs} "$STAGE/"
 tar -C "$WORK" -czf "$WORK/SOURCES/maleoon910-wayland-compat-$VERSION-local.tar.gz" "maleoon910-wayland-compat-$VERSION"
 cp "$REPO_DIR/packaging/maleoon910-wayland-compat.spec" "$WORK/SPECS/"
 

@@ -72,6 +72,8 @@ mkdir -p \
     "${TARGET}/etc/profile.d"
 cp -a "$REPO_DIR/config/." "${TARGET}/etc/"
 chmod 755 "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh"
+install -Dm755 "$REPO_DIR/scripts/verify.sh" "${TARGET}/usr/bin/maleoon910-verify"
+install -Dm755 "$REPO_DIR/scripts/audit-symbols.sh" "${TARGET}/usr/share/maleoon910-wayland-compat/audit-symbols.sh"
 
 echo "[5/5] 刷新动态库缓存、udev 规则与 kwin_wayland 能力位..."
 if [ -z "$TARGET" ]; then

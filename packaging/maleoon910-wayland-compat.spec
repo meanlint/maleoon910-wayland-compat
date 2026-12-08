@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.0.1
+Version:        1.0.2
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU zero-copy Wayland & KDE Plasma compatibility layer
 License:        MIT and Proprietary
@@ -47,6 +47,8 @@ cp -a build/*.so* %{buildroot}/usr/lib64/maleoon910-gles/
 cp -a src/*.c Makefile %{buildroot}/usr/lib64/maleoon910-gles/src/
 cp -a config/. %{buildroot}/etc/
 chmod 755 %{buildroot}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh
+install -Dm755 scripts/verify.sh %{buildroot}/usr/bin/maleoon910-verify
+install -Dm755 scripts/audit-symbols.sh %{buildroot}/usr/share/%{name}/audit-symbols.sh
 install -Dm644 README.md %{buildroot}/usr/share/doc/%{name}/README.md
 install -Dm644 LICENSE %{buildroot}/usr/share/licenses/%{name}/LICENSE
 
@@ -76,6 +78,8 @@ fi
 %files
 %license /usr/share/licenses/%{name}/LICENSE
 %doc /usr/share/doc/%{name}/README.md
+/usr/bin/maleoon910-verify
+/usr/share/%{name}/audit-symbols.sh
 /vendor/firmware/jmcp_riscv_cf.bin
 /usr/lib64/maleoon910/
 /usr/lib64/maleoon910-gles/
@@ -92,6 +96,11 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Tue Dec 08 2026 maleoon910-wayland-compat contributors - 1.0.2-1
+- Implement missing GBM 21+ symbols in maleoon_gbm_shim.c (gbm_bo_get_bpp, gbm_device_get_format_modifier_plane_count, gbm_surface_create_with_modifiers2), reaching 100% symbol coverage against Fedora 45 libgbm/libEGL/libwayland-egl.
+- Set QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu-compositing in Plasma Wayland env to prevent QtWebEngine white screens.
+- Add read-only self-check CLI (/usr/bin/maleoon910-verify) and symbol gap auditor (scripts/audit-symbols.sh).
+
 * Mon Dec 07 2026 maleoon910-wayland-compat contributors - 1.0.1-1
 - Reject EGL_CONTEXT_OPENGL_PROFILE_MASK (0x30FD) in eglCreateContext fallback so Desktop GL probes are never silently given a GLES context.
 - Set XWAYLAND_NO_GLAMOR=1 in KWin Wayland drop-ins to prevent 24-bit XR24 HEBC tile/color corruption and buffer errors in X11/Xwayland apps.

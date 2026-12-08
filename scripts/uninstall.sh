@@ -35,9 +35,9 @@ rmdir \
     "${TARGET}/etc/systemd/user/plasma-login.service.d" \
     "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d" 2>/dev/null || true
 
-echo "[2/3] 移除隔离目录与 GPU 固件..."
-rm -rf "${TARGET}/usr/lib64/maleoon910-gles" "${TARGET}/usr/lib64/maleoon910"
-rm -f "${TARGET}/vendor/firmware/jmcp_riscv_cf.bin"
+echo "[2/3] 移除隔离目录、工具脚本与 GPU 固件..."
+rm -rf "${TARGET}/usr/lib64/maleoon910-gles" "${TARGET}/usr/lib64/maleoon910" "${TARGET}/usr/share/maleoon910-wayland-compat"
+rm -f "${TARGET}/usr/bin/maleoon910-verify" "${TARGET}/vendor/firmware/jmcp_riscv_cf.bin"
 
 echo "[3/3] 刷新动态库缓存并恢复 kwin_wayland 能力位..."
 if [ -z "$TARGET" ]; then

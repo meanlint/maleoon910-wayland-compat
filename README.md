@@ -27,12 +27,13 @@
    - 补报 GLES 3.0 核心扩展名（`GL_EXT_unpack_subimage`、`GL_EXT_map_buffer_range`）。
    - 为 `#version 300 es` 中残留的 `texture2D` 自动注入 `#define texture2D texture`，修复 KWin 毛玻璃/模糊着色器在毕昇 GPU 编译器下的编译失败。
 4. **GBM 21+ 接口兼容（`src/maleoon_gbm_shim.c`）**
-   - 补全 `gbm_bo_create_with_modifiers2`、`gbm_bo_get_fd_for_plane`（含 `drmPrimeHandleToFD` 回退）、`gbm_format_get_name`，并兼容剥离驱动不支持的 `GBM_BO_USE_LINEAR` 标志。
+   - 补全 `gbm_bo_create_with_modifiers2`、`gbm_surface_create_with_modifiers2`、`gbm_bo_get_fd_for_plane`（含 `drmPrimeHandleToFD` 回退）、`gbm_bo_get_bpp`、`gbm_device_get_format_modifier_plane_count`、`gbm_format_get_name`，并兼容剥离驱动不支持的 `GBM_BO_USE_LINEAR` 标志（对 Fedora 45 系统 `libgbm.so.1` / `libEGL.so.1` / `libwayland-egl.so.1` 导出符号达到 **100% 覆盖**，避免 `xdg-desktop-portal` 录屏/屏幕共享等组件在加载期报 `symbol lookup error`）。
 5. **KWin / `hisi-dpu-drm` / Xwayland 显示适配与目录隔离（`config/`）**
    - **`KWIN_DRM_USE_MODIFIERS=0`**：`hisi-dpu-drm` 内核驱动声明支持 `ADDFB2_MODIFIERS`，但平面 `IN_FORMATS` 的 modifier 列表为空（`count_modifiers=0`），会导致现代 KWin 6 无法创建 DRM 扫描输出缓冲而直接黑屏。本项目的 `config/environment.d/90-kwin-hisi-drm.conf`、`config/profile.d/kwin-hisi-drm.sh` 及 KWin drop-in 会自动设置 `KWIN_DRM_USE_MODIFIERS=0` 以解决黑屏问题。
    - **`KWIN_COMPOSE=O2ES` 与 `KWIN_DISABLE_VULKAN=1`**：强制 KWin 合成器使用 Maleoon 910 GLES 3.2，并防止 KWin 初始化时加载 `libhvgr.so` 抢占 `/dev/dri/card0` 导致 `Device or resource busy`（不影响客户端应用正常使用 Vulkan 1.2）。
    - **`XWAYLAND_NO_GLAMOR=1`（修复 X11 应用花屏）**：上游发行版 `Xwayland` 缺少华为/麒麟原厂的 `glamor_get_soc_type` 专有补丁，开启 Glamor 时对 24-bit（`XR24`）非 32 像素对齐窗口（如蓝信等 Qt5/CEF/X11 应用）会在 Maleoon 910 HEBC 缓冲上产生色彩异常、边缘 32×4 块花屏或 `Error getting buffer`。在 KWin drop-in 中设置 `XWAYLAND_NO_GLAMOR=1` 使 `Xwayland` 改用 `wl_shm` 提交并由 KWin 用 GPU 硬件合成上屏，彻底避免 X11 应用花屏，且不影响任何原生 Wayland 应用的硬件加速。
    - **Plasma Login Manager 支持**：提供 `plasma-login-kwin_wayland`、`plasma-login`、`plasma-wallpaper` 三个 systemd user drop-in 与 `/dev/dri/renderD*` udev 权限规则，让 KDE Plasma 6 登录界面同样启用硬件加速。
+   - **QtWebEngine 白屏规避**：在 Plasma Wayland 会话环境中自动附加 `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu-compositing`，避免基于 QtWebEngine 的应用网页白屏（Qt Quick 本体仍保留硬件加速）。
    - **清除 `kwin_wayland` 的 `cap_sys_nice` 能力位**：避免 `AT_SECURE=1` 使动态链接器忽略隔离目录的 `LD_LIBRARY_PATH`（安装脚本与 RPM 升级触发器均会自动处理）。
    - **目录隔离与安全回退**：所有驱动与垫片库隔离在 `/usr/lib64/maleoon910/` 与 `/usr/lib64/maleoon910-gles/`，仅在 Plasma Wayland 会话且检测到 `/dev/hvgr0` 时按需加载，注销时自动清理 `systemd --user` 环境变量，不污染系统全局图形库。
 
@@ -115,7 +116,11 @@ sudo dnf install --nogpgcheck ./dist/maleoon910-wayland-compat-*.aarch64.rpm
 
 ### 步骤 3：验证硬件加速
 
-重启或重新登录 **KDE Plasma (Wayland)** 后，在终端运行：
+重启或重新登录 **KDE Plasma (Wayland)** 后，在终端运行内置只读自检命令：
+```bash
+maleoon910-verify
+```
+或手动查看：
 ```bash
 eglinfo -p wayland | grep -E "vendor|renderer|version"
 vulkaninfo --summary
@@ -126,12 +131,18 @@ vulkaninfo --summary
 - `OpenGL ES profile version: OpenGL ES 3.2 B250`
 - Vulkan 设备列表出现 `Maleoon 910`
 
+如需排查发行版升级后系统 Mesa/GLVND 是否新增了未覆盖符号，可运行符号审计脚本：
+```bash
+./scripts/audit-symbols.sh
+# 或安装后执行: /usr/share/maleoon910-wayland-compat/audit-symbols.sh
+```
+
 ---
 
 ## 调试与一键卸载
 
 - **调试日志**：给单个应用加 `MALEOON_WL_DEBUG=1` 启动即可查看桥接与 EGL 垫片日志（默认静默无输出）。
-- **单应用绕过**：如遇个别旧程序异常，可单独用 `LD_PRELOAD= LD_LIBRARY_PATH= <应用>` 启动。
+- **单应用绕过**：如遇强依赖桌面 OpenGL（如 OBS Studio）或 WebGL 异常的应用，可单独用 `LD_PRELOAD= LD_LIBRARY_PATH= <应用>` 启动（OBS 可额外加 `VK_ICD_FILENAMES=/dev/null`）。
 - **仅临时关闭客户端桥接（保留 KWin 硬合成）**：`sudo rm -f /etc/xdg/plasma-workspace/env/90-maleoon910.sh`
 - **完整卸载**：
   - RPM 安装：`sudo dnf remove maleoon910-wayland-compat`

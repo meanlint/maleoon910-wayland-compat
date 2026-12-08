@@ -5,15 +5,21 @@
 #include <stdio.h>
 #include <fcntl.h>
 
+#define DRM_FORMAT_MOD_LINEAR  0ULL
 #define DRM_FORMAT_MOD_INVALID 0x00ffffffffffffffULL
+#define MALEOON_MOD_HEBC       0x0900000000000002ULL
 #define GBM_BO_FORMAT_XRGB8888 0
 #define GBM_BO_FORMAT_ARGB8888 1
 #define GBM_BO_USE_LINEAR      (1U << 4)
 #define DRM_CLOEXEC            O_CLOEXEC
 #define DRM_RDWR               O_RDWR
 
+#define FOURCC(a, b, c, d) \
+    ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+
 struct gbm_device;
 struct gbm_bo;
+struct gbm_surface;
 union gbm_bo_handle {
     void *ptr;
     int32_t s32;
@@ -88,10 +94,141 @@ int gbm_bo_get_fd_for_plane(struct gbm_bo *bo, int plane) {
     return -1;
 }
 
+static uint32_t normalize_gbm_format(uint32_t fmt) {
+    if (fmt == GBM_BO_FORMAT_XRGB8888) return FOURCC('X', 'R', '2', '4');
+    if (fmt == GBM_BO_FORMAT_ARGB8888) return FOURCC('A', 'R', '2', '4');
+    return fmt;
+}
+
+uint32_t gbm_bo_get_bpp(struct gbm_bo *bo) {
+    if (!bo) return 0;
+    uint32_t (*fn_fmt)(struct gbm_bo *) = dlsym(hisi(), "gbm_bo_get_format");
+    if (!fn_fmt) return 0;
+    switch (normalize_gbm_format(fn_fmt(bo))) {
+        case FOURCC('C', '8', ' ', ' '):
+        case FOURCC('R', '8', ' ', ' '):
+            return 8;
+        case FOURCC('R', 'G', '1', '6'):
+        case FOURCC('B', 'G', '1', '6'):
+        case FOURCC('X', 'R', '1', '5'):
+        case FOURCC('A', 'R', '1', '5'):
+        case FOURCC('X', 'R', '1', '2'):
+        case FOURCC('A', 'R', '1', '2'):
+        case FOURCC('G', 'R', '8', '8'):
+        case FOURCC('R', 'G', '8', '8'):
+        case FOURCC('R', '1', '6', ' '):
+            return 16;
+        case FOURCC('R', 'G', '2', '4'):
+        case FOURCC('B', 'G', '2', '4'):
+            return 24;
+        case FOURCC('X', 'R', '2', '4'):
+        case FOURCC('X', 'B', '2', '4'):
+        case FOURCC('R', 'X', '2', '4'):
+        case FOURCC('B', 'X', '2', '4'):
+        case FOURCC('A', 'R', '2', '4'):
+        case FOURCC('A', 'B', '2', '4'):
+        case FOURCC('R', 'A', '2', '4'):
+        case FOURCC('B', 'A', '2', '4'):
+        case FOURCC('X', 'R', '3', '0'):
+        case FOURCC('X', 'B', '3', '0'):
+        case FOURCC('A', 'R', '3', '0'):
+        case FOURCC('A', 'B', '3', '0'):
+        case FOURCC('G', 'R', '3', '2'):
+        case FOURCC('R', 'G', '3', '2'):
+            return 32;
+        case FOURCC('X', 'B', '4', 'H'):
+        case FOURCC('A', 'B', '4', 'H'):
+        case FOURCC('X', 'R', '4', 'H'):
+        case FOURCC('A', 'R', '4', 'H'):
+        case FOURCC('X', 'B', '4', '8'):
+        case FOURCC('A', 'B', '4', '8'):
+            return 64;
+        default:
+            return 0;
+    }
+}
+
+int gbm_device_get_format_modifier_plane_count(struct gbm_device *gbm,
+                                               uint32_t format,
+                                               uint64_t modifier) {
+    if (!gbm) return -1;
+    uint32_t fmt = normalize_gbm_format(format);
+
+    if (modifier == MALEOON_MOD_HEBC) {
+        switch (fmt) {
+            case FOURCC('X', 'R', '2', '4'):
+            case FOURCC('X', 'B', '2', '4'):
+            case FOURCC('R', 'X', '2', '4'):
+            case FOURCC('B', 'X', '2', '4'):
+            case FOURCC('A', 'R', '2', '4'):
+            case FOURCC('A', 'B', '2', '4'):
+            case FOURCC('R', 'A', '2', '4'):
+            case FOURCC('B', 'A', '2', '4'):
+            case FOURCC('X', 'R', '3', '0'):
+            case FOURCC('X', 'B', '3', '0'):
+            case FOURCC('A', 'R', '3', '0'):
+            case FOURCC('A', 'B', '3', '0'):
+            case FOURCC('R', 'G', '2', '4'):
+            case FOURCC('B', 'G', '2', '4'):
+                return 2;
+            default:
+                return -1;
+        }
+    }
+
+    if (modifier == DRM_FORMAT_MOD_LINEAR || modifier == DRM_FORMAT_MOD_INVALID) {
+        switch (fmt) {
+            case FOURCC('N', 'V', '1', '2'):
+            case FOURCC('N', 'V', '2', '1'):
+            case FOURCC('N', 'V', '1', '6'):
+            case FOURCC('N', 'V', '6', '1'):
+            case FOURCC('P', '0', '1', '0'):
+                return 2;
+            case FOURCC('Y', 'U', '1', '2'):
+            case FOURCC('Y', 'V', '1', '2'):
+            case FOURCC('Y', 'U', '2', '4'):
+            case FOURCC('Y', 'V', '2', '4'):
+                return 3;
+            default:
+                return 1;
+        }
+    }
+
+    return -1;
+}
+
+struct gbm_surface *gbm_surface_create_with_modifiers2(struct gbm_device *gbm,
+                                                       uint32_t width,
+                                                       uint32_t height,
+                                                       uint32_t format,
+                                                       const uint64_t *modifiers,
+                                                       const unsigned int count,
+                                                       uint32_t flags) {
+    struct gbm_surface *(*fn_plain)(struct gbm_device *, uint32_t, uint32_t, uint32_t, uint32_t) =
+        dlsym(hisi(), "gbm_surface_create");
+    if (!modifiers || count == 0 || (count == 1 && modifiers[0] == DRM_FORMAT_MOD_INVALID)) {
+        if (!fn_plain) return NULL;
+        struct gbm_surface *s = fn_plain(gbm, width, height, format, flags);
+        if (!s && (flags & GBM_BO_USE_LINEAR)) {
+            s = fn_plain(gbm, width, height, format, flags & ~GBM_BO_USE_LINEAR);
+        }
+        return s;
+    }
+    struct gbm_surface *(*fn_mod)(struct gbm_device *, uint32_t, uint32_t, uint32_t, const uint64_t *, const unsigned int) =
+        dlsym(hisi(), "gbm_surface_create_with_modifiers");
+    struct gbm_surface *s = fn_mod ? fn_mod(gbm, width, height, format, modifiers, count) : NULL;
+    if (!s && fn_plain) {
+        s = fn_plain(gbm, width, height, format, flags);
+        if (!s && (flags & GBM_BO_USE_LINEAR)) {
+            s = fn_plain(gbm, width, height, format, flags & ~GBM_BO_USE_LINEAR);
+        }
+    }
+    return s;
+}
+
 char *gbm_format_get_name(uint32_t gbm_format, struct gbm_format_name_desc *desc) {
     if (!desc) return NULL;
-    if (gbm_format == GBM_BO_FORMAT_XRGB8888) gbm_format = 0x34325258;
-    else if (gbm_format == GBM_BO_FORMAT_ARGB8888) gbm_format = 0x34325241;
+    gbm_format = normalize_gbm_format(gbm_format);
     desc->name[0] = (char)(gbm_format & 0xff);
     desc->name[1] = (char)((gbm_format >> 8) & 0xff);
     desc->name[2] = (char)((gbm_format >> 16) & 0xff);
