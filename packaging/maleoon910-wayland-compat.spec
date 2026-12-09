@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.3
+Version:        1.2.4
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -153,6 +153,10 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Wed Dec 09 2026 maleoon910-wayland-compat contributors - 1.2.4-1
+- Add Wayland xdg_surface configure state guard in libmaleoon_wl_bridge.so: prevent libGFX_hisi's async background swap thread from attaching a stale wl_buffer onto an unconfigured xdg_surface (root cause of repeated plasmashell crashes with "xdg_surface: error 3: attached a buffer before configure event"), safely reclaiming dropped wl_buffers on their owning wl_event_queue.
+- Guard wl_proxy_unref() teardown against post-disconnect destruction when no live wl_displays remain.
+
 * Wed Dec 09 2026 maleoon910-wayland-compat contributors - 1.2.3-1
 - Replace fragile ExecStart= override in plasma-login-kwin_wayland drop-in with PATH-based /usr/libexec/maleoon910-bin/plasma-keyboard wrapper on both login and user KWin Wayland sessions, covering virtual keyboard in user sessions too while staying decoupled from upstream ExecStart changes.
 - Add --no-global-override and --app <app-id> per-app override support plus check-fresh subcommand to /usr/libexec/maleoon910-sync-flatpak-gl.

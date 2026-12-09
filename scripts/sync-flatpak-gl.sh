@@ -12,7 +12,7 @@ BRIDGE_SANDBOX_PATH="/usr/lib/aarch64-linux-gnu/GL/host/lib/libmaleoon_wl_bridge
 STATE_DIR="${MALEOON_STATE_DIR:-/var/lib/maleoon910-wayland-compat}"
 STAMP_FILE="${STATE_DIR}/flatpak-gl.stamp"
 FP_SYS_DIR="${FLATPAK_SYSTEM_DIR:-/var/lib/flatpak}"
-SCHEMA_VERSION="1.2.3"
+SCHEMA_VERSION="1.2.4"
 
 ACTION="install"
 FORCE=0

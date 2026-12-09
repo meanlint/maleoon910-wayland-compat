@@ -27,7 +27,7 @@
 3. **私有 Wayland 缓冲协议零拷贝桥接（`src/maleoon_wl_bridge.c` → `/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so`）**
    - 因现代合成器（KWin 6）移除了旧版 `wl_drm`，客户端仍需通过 `LD_PRELOAD` 加载该桥接库，将 `libGFX_hisi` 发出的私有 `maleoon_buffer_sharing` (v5) 协议实时翻译为标准 `zwp_linux_dmabuf_v1`（含华为 HEBC 32×4 双平面 modifier `0x0900000000000002` 布局还原），实现客户端到合成器零拷贝提交。
    - 重定向 `drmOpen(NULL, "dpu_drm")` 至 `/dev/dri/renderD128` 绕过非 root `DRM_MASTER` 认证限制；兼容 `dlopen(..., RTLD_LOCAL)` 加载 Wayland 的插件程序（如 `fcitx5`）。
-   - 内置 `wl_proxy` 延迟销毁引用计数与 LIFO `atexit()` 退出期保护，根除 `libGFX_hisi` 析构函数在 `wl_display_disconnect()` 之后触发 UAF 段错误的问题（从而使原生 Firefox `gfxtest` 正常返回 0 并开箱启用硬件 WebRender + WebGL 1/2）。
+   - 内置 `wl_proxy` 延迟销毁引用计数、LIFO `atexit()` 退出期保护（根除 `libGFX_hisi` 析构函数在 `wl_display_disconnect()` 之后触发 UAF 段错误，使原生 Firefox `gfxtest` 正常返回 0 并开箱启用硬件 WebRender + WebGL 1/2），以及 **`xdg_surface` 首个 `configure` 守卫**（拦截 `libGFX_hisi` 异步后台提交线程在弹窗重建期间向未配置 `xdg_surface` 附着旧帧，根除 `plasmashell` 频繁触发 `xdg_surface: error 3: attached a buffer before configure event` 闪退，并在原 `wl_event_queue` 上安全回收被拦截的 `wl_buffer`）。
 4. **类 NVIDIA 标准 Flatpak GL 扩展（`scripts/sync-flatpak-gl.sh` → `runtime/org.freedesktop.Platform.GL.host/aarch64/1.4`）**
    - 利用上游 Flatpak 内置的 `active-gl-driver = ["default", "host"]` 自动发现机制，本地就地打包并安装标准扩展 `org.freedesktop.Platform.GL.host//1.4`，**无需设置 `FLATPAK_GL_DRIVERS`**，所有 Freedesktop / GNOME / KDE Runtime 自动合并 `glvnd/egl_vendor.d`、`lib/gbm` 与 `vulkan/icd.d`。
    - `libEGL_maleoon910.so.0` 与 `hisi-dpu_gbm.so` 内置宿主机绝对路径 → `$ORIGIN` / `$ORIGIN/..` soname 双模式 `dlopen` 回退，同一份插件二进制同时服务宿主机与 Flatpak 沙箱。

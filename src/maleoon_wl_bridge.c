@@ -289,7 +289,7 @@ void wl_proxy_unref(void *proxy) {
     }
     pthread_mutex_unlock(&ref_lock);
 
-    if (need_real_destroy) {
+    if (need_real_destroy && !no_live_wl_displays()) {
         void (*real_destroy)(struct wl_proxy *) = wl_real("wl_proxy_destroy");
         if (real_destroy) real_destroy((struct wl_proxy *)proxy);
     }
@@ -358,6 +358,243 @@ static int is_proxy_destroyed(void *proxy) {
     }
     pthread_mutex_unlock(&ref_lock);
     return d;
+}
+
+/* ==================== Part 1.5: xdg_surface configure guard ====================
+ * libGFX_hisi dispatches wl_surface.attach + commit asynchronously from a
+ * background worker thread (~5-10 ms after eglSwapBuffers returns). When a
+ * toolkit (notably KDE plasmashell popups/tooltips) destroys and recreates an
+ * xdg_surface on the same wl_surface while a previous frame is still in flight,
+ * that stale wl_surface.attach arrives on an unconfigured xdg_surface and KWin
+ * terminates the client with "xdg_surface: error 3: attached a buffer before
+ * configure event". Guard against premature non-null attaches here and reclaim
+ * dropped wl_buffers safely during wl_display_dispatch_queue*.
+ */
+#define MAX_XDG_TRACK 512
+#define MAX_BUF_TRACK 512
+
+struct xdg_track_entry {
+    struct wl_proxy *xdg_surf;
+    struct wl_proxy *wl_surf;
+    int configured;
+    void (*orig_configure)(void *data, struct wl_proxy *xdg_surf, uint32_t serial);
+};
+
+struct buf_track_entry {
+    struct wl_proxy *buf;
+    struct wl_event_queue *queue;
+    void (*orig_release)(void *data, struct wl_proxy *buf);
+    void *orig_data;
+    int pending_release;
+};
+
+static struct xdg_track_entry xdg_table[MAX_XDG_TRACK];
+static struct buf_track_entry buf_table[MAX_BUF_TRACK];
+static pthread_mutex_t xdg_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void xdg_track_create(struct wl_proxy *xdg_surf, struct wl_proxy *wl_surf) {
+    if (!xdg_surf || !wl_surf) return;
+    pthread_mutex_lock(&xdg_lock);
+    int free_slot = -1;
+    for (int i = 0; i < MAX_XDG_TRACK; i++) {
+        if (xdg_table[i].xdg_surf == xdg_surf || xdg_table[i].wl_surf == wl_surf) {
+            xdg_table[i].xdg_surf = NULL;
+            xdg_table[i].wl_surf = NULL;
+            xdg_table[i].configured = 0;
+            xdg_table[i].orig_configure = NULL;
+        }
+        if (free_slot < 0 && xdg_table[i].xdg_surf == NULL) free_slot = i;
+    }
+    if (free_slot >= 0) {
+        xdg_table[free_slot].xdg_surf = xdg_surf;
+        xdg_table[free_slot].wl_surf = wl_surf;
+        xdg_table[free_slot].configured = 0;
+        xdg_table[free_slot].orig_configure = NULL;
+    }
+    pthread_mutex_unlock(&xdg_lock);
+}
+
+static void xdg_track_destroy_proxy(struct wl_proxy *proxy) {
+    if (!proxy) return;
+    pthread_mutex_lock(&xdg_lock);
+    for (int i = 0; i < MAX_XDG_TRACK; i++) {
+        if (xdg_table[i].xdg_surf == proxy || xdg_table[i].wl_surf == proxy) {
+            xdg_table[i].xdg_surf = NULL;
+            xdg_table[i].wl_surf = NULL;
+            xdg_table[i].configured = 0;
+            xdg_table[i].orig_configure = NULL;
+        }
+    }
+    for (int i = 0; i < MAX_BUF_TRACK; i++) {
+        if (buf_table[i].buf == proxy) {
+            buf_table[i].buf = NULL;
+            buf_table[i].queue = NULL;
+            buf_table[i].orig_release = NULL;
+            buf_table[i].orig_data = NULL;
+            buf_table[i].pending_release = 0;
+        }
+    }
+    pthread_mutex_unlock(&xdg_lock);
+}
+
+static void xdg_track_mark_configured(struct wl_proxy *xdg_surf) {
+    if (!xdg_surf) return;
+    pthread_mutex_lock(&xdg_lock);
+    for (int i = 0; i < MAX_XDG_TRACK; i++) {
+        if (xdg_table[i].xdg_surf == xdg_surf) {
+            xdg_table[i].configured = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&xdg_lock);
+}
+
+static int xdg_surface_is_unconfigured(struct wl_proxy *wl_surf) {
+    if (!wl_surf) return 0;
+    int unconf = 0;
+    pthread_mutex_lock(&xdg_lock);
+    for (int i = 0; i < MAX_XDG_TRACK; i++) {
+        if (xdg_table[i].wl_surf == wl_surf && xdg_table[i].xdg_surf != NULL) {
+            unconf = (xdg_table[i].configured == 0);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&xdg_lock);
+    return unconf;
+}
+
+static void wrapped_xdg_surface_configure(void *data, struct wl_proxy *xdg_surf, uint32_t serial) {
+    void (*orig_fn)(void *, struct wl_proxy *, uint32_t) = NULL;
+    pthread_mutex_lock(&xdg_lock);
+    for (int i = 0; i < MAX_XDG_TRACK; i++) {
+        if (xdg_table[i].xdg_surf == xdg_surf) {
+            xdg_table[i].configured = 1;
+            orig_fn = xdg_table[i].orig_configure;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&xdg_lock);
+    if (orig_fn) orig_fn(data, xdg_surf, serial);
+}
+
+static void (*wrapped_xdg_surface_listener[1])(void) = {
+    (void (*)(void))wrapped_xdg_surface_configure,
+};
+
+static int xdg_try_wrap_listener(struct wl_proxy *xdg_surf, void (**implementation)(void)) {
+    if (!xdg_surf || !implementation || !implementation[0]) return 0;
+    int wrapped = 0;
+    pthread_mutex_lock(&xdg_lock);
+    for (int i = 0; i < MAX_XDG_TRACK; i++) {
+        if (xdg_table[i].xdg_surf == xdg_surf) {
+            xdg_table[i].orig_configure = (void (*)(void *, struct wl_proxy *, uint32_t))implementation[0];
+            wrapped = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&xdg_lock);
+    return wrapped;
+}
+
+static void buf_track_create(struct wl_proxy *buf) {
+    if (!buf) return;
+    pthread_mutex_lock(&xdg_lock);
+    int free_slot = -1;
+    for (int i = 0; i < MAX_BUF_TRACK; i++) {
+        if (buf_table[i].buf == buf) {
+            buf_table[i].queue = NULL;
+            buf_table[i].orig_release = NULL;
+            buf_table[i].orig_data = NULL;
+            buf_table[i].pending_release = 0;
+            pthread_mutex_unlock(&xdg_lock);
+            return;
+        }
+        if (free_slot < 0 && buf_table[i].buf == NULL) free_slot = i;
+    }
+    if (free_slot >= 0) {
+        buf_table[free_slot].buf = buf;
+        buf_table[free_slot].queue = NULL;
+        buf_table[free_slot].orig_release = NULL;
+        buf_table[free_slot].orig_data = NULL;
+        buf_table[free_slot].pending_release = 0;
+    }
+    pthread_mutex_unlock(&xdg_lock);
+}
+
+static void buf_track_set_queue(struct wl_proxy *buf, struct wl_event_queue *queue) {
+    if (!buf) return;
+    pthread_mutex_lock(&xdg_lock);
+    for (int i = 0; i < MAX_BUF_TRACK; i++) {
+        if (buf_table[i].buf == buf) {
+            buf_table[i].queue = queue;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&xdg_lock);
+}
+
+static void buf_track_listener(struct wl_proxy *buf, void (**implementation)(void), void *data) {
+    if (!buf || !implementation || !implementation[0]) return;
+    pthread_mutex_lock(&xdg_lock);
+    for (int i = 0; i < MAX_BUF_TRACK; i++) {
+        if (buf_table[i].buf == buf) {
+            buf_table[i].orig_release = (void (*)(void *, struct wl_proxy *))implementation[0];
+            buf_table[i].orig_data = data;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&xdg_lock);
+}
+
+static void buf_mark_pending_release(struct wl_proxy *buf) {
+    if (!buf) return;
+    pthread_mutex_lock(&xdg_lock);
+    for (int i = 0; i < MAX_BUF_TRACK; i++) {
+        if (buf_table[i].buf == buf && buf_table[i].orig_release) {
+            buf_table[i].pending_release = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&xdg_lock);
+}
+
+static void buf_flush_pending_releases(struct wl_event_queue *queue) {
+    struct wl_proxy *cbs_buf[16];
+    void (*cbs_fn[16])(void *, struct wl_proxy *);
+    void *cbs_data[16];
+    int count = 0;
+
+    pthread_mutex_lock(&xdg_lock);
+    for (int i = 0; i < MAX_BUF_TRACK && count < 16; i++) {
+        if (buf_table[i].buf && buf_table[i].pending_release && buf_table[i].orig_release &&
+            buf_table[i].queue == queue) {
+            buf_table[i].pending_release = 0;
+            cbs_buf[count] = buf_table[i].buf;
+            cbs_fn[count] = buf_table[i].orig_release;
+            cbs_data[count] = buf_table[i].orig_data;
+            count++;
+        }
+    }
+    pthread_mutex_unlock(&xdg_lock);
+
+    for (int i = 0; i < count; i++) {
+        cbs_fn[i](cbs_data[i], cbs_buf[i]);
+    }
+}
+
+int wl_display_dispatch_queue_pending(struct wl_display *display, struct wl_event_queue *queue) {
+    int (*real_fn)(struct wl_display *, struct wl_event_queue *) = wl_real("wl_display_dispatch_queue_pending");
+    int r = real_fn ? real_fn(display, queue) : -1;
+    buf_flush_pending_releases(queue);
+    return r;
+}
+
+int wl_display_dispatch_queue(struct wl_display *display, struct wl_event_queue *queue) {
+    int (*real_fn)(struct wl_display *, struct wl_event_queue *) = wl_real("wl_display_dispatch_queue");
+    buf_flush_pending_releases(queue);
+    int r = real_fn ? real_fn(display, queue) : -1;
+    buf_flush_pending_releases(queue);
+    return r;
 }
 
 /* ==================== Part 2: maleoon_buffer_sharing <-> zwp_linux_dmabuf_v1 ==================== */
@@ -484,6 +721,15 @@ int wl_proxy_add_listener(struct wl_proxy *proxy, void (**implementation)(void),
     const char *(*real_get_class)(struct wl_proxy *) = wl_real("wl_proxy_get_class");
     const char *cls = real_get_class ? real_get_class(proxy) : NULL;
 
+    if (cls && strcmp(cls, "xdg_surface") == 0 && implementation) {
+        if (xdg_try_wrap_listener(proxy, implementation)) {
+            return real_add(proxy, wrapped_xdg_surface_listener, data);
+        }
+    }
+    if (cls && strcmp(cls, "wl_buffer") == 0 && implementation) {
+        buf_track_listener(proxy, implementation, data);
+    }
+
     if (cls && strcmp(cls, "wl_registry") == 0 && implementation) {
         struct reg_wrap *w = calloc(1, sizeof(*w));
         if (w) {
@@ -513,6 +759,7 @@ void wl_proxy_set_queue(struct wl_proxy *proxy, struct wl_event_queue *queue) {
         }
         return;
     }
+    buf_track_set_queue(proxy, queue);
     void (*real_sq)(struct wl_proxy *, struct wl_event_queue *) = wl_real("wl_proxy_set_queue");
     if (real_sq) real_sq(proxy, queue);
 }
@@ -535,6 +782,7 @@ void wl_proxy_destroy(struct wl_proxy *proxy) {
         free(fp);
         return;
     }
+    xdg_track_destroy_proxy(proxy);
     remove_reg_wrap(proxy);
 
     if (proxy_defer_destroy_if_referenced(proxy)) {
@@ -623,6 +871,7 @@ static struct wl_proxy *translate_create_buffer(struct fake_maleoon_proxy *fp,
     real_m(params, 0);
     real_destroy(params);
 
+    if (buf) buf_track_create(buf);
     if (debug_enabled()) {
         fprintf(stderr, "[MALEOON-BRIDGE] -> zwp_linux_dmabuf_v1 wl_buffer=%p\n", buf);
     }
@@ -654,6 +903,29 @@ struct wl_proxy *wl_proxy_marshal_array_flags(struct wl_proxy *proxy, uint32_t o
                                               uint32_t version, uint32_t flags,
                                               union wl_argument *args) {
     if (!proxy || is_proxy_destroyed(proxy)) return NULL;
+
+    const char *(*real_get_class)(struct wl_proxy *) = wl_real("wl_proxy_get_class");
+    const char *cls = real_get_class ? real_get_class(proxy) : NULL;
+
+    if (cls && strcmp(cls, "wl_surface") == 0 && opcode == 1 /* attach */ && args && args[0].o != NULL) {
+        if (xdg_surface_is_unconfigured(proxy)) {
+            if (debug_enabled()) {
+                fprintf(stderr, "[MALEOON-BRIDGE] Guarded premature wl_surface.attach(surf=%p, buf=%p) before xdg_surface.configure\n",
+                        proxy, args[0].o);
+            }
+            buf_mark_pending_release((struct wl_proxy *)args[0].o);
+            return NULL;
+        }
+    }
+    if (cls && strcmp(cls, "xdg_surface") == 0 && opcode == 4 /* ack_configure */) {
+        xdg_track_mark_configured(proxy);
+    }
+
+    if ((flags & WL_MARSHAL_FLAG_DESTROY) ||
+        (cls && strcmp(cls, "xdg_surface") == 0 && opcode == 0) ||
+        (cls && strcmp(cls, "wl_surface") == 0 && opcode == 0)) {
+        xdg_track_destroy_proxy(proxy);
+    }
     if (flags & WL_MARSHAL_FLAG_DESTROY) {
         remove_reg_wrap(proxy);
         if (proxy_defer_destroy_if_referenced(proxy)) {
@@ -663,7 +935,12 @@ struct wl_proxy *wl_proxy_marshal_array_flags(struct wl_proxy *proxy, uint32_t o
     struct wl_proxy *(*real_maf)(struct wl_proxy *, uint32_t, const struct wl_interface *,
                                  uint32_t, uint32_t, union wl_argument *) =
         wl_real("wl_proxy_marshal_array_flags");
-    return real_maf ? real_maf(proxy, opcode, interface, version, flags, args) : NULL;
+    struct wl_proxy *ret = real_maf ? real_maf(proxy, opcode, interface, version, flags, args) : NULL;
+    if (ret && cls && strcmp(cls, "xdg_wm_base") == 0 && opcode == 2 /* get_xdg_surface */ &&
+        args && args[1].o != NULL) {
+        xdg_track_create(ret, (struct wl_proxy *)args[1].o);
+    }
+    return ret;
 }
 
 struct wl_proxy *wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t opcode,
@@ -741,7 +1018,12 @@ struct wl_proxy *wl_proxy_marshal_constructor(struct wl_proxy *proxy, uint32_t o
     va_end(ap);
     struct wl_proxy *(*real_mac)(struct wl_proxy *, uint32_t, union wl_argument *, const struct wl_interface *) =
         wl_real("wl_proxy_marshal_array_constructor");
-    return real_mac ? real_mac(proxy, opcode, args, interface) : NULL;
+    struct wl_proxy *ret = real_mac ? real_mac(proxy, opcode, args, interface) : NULL;
+    if (ret && interface && interface->name && strcmp(interface->name, "xdg_surface") == 0 &&
+        opcode == 2 && args[1].o != NULL) {
+        xdg_track_create(ret, (struct wl_proxy *)args[1].o);
+    }
+    return ret;
 }
 
 void wl_proxy_marshal(struct wl_proxy *proxy, uint32_t opcode, ...) {
@@ -758,6 +1040,27 @@ void wl_proxy_marshal(struct wl_proxy *proxy, uint32_t opcode, ...) {
     memset(args, 0, sizeof(args));
     unpack_wl_args(proxy, opcode, ap, args);
     va_end(ap);
+
+    const char *(*real_get_class)(struct wl_proxy *) = wl_real("wl_proxy_get_class");
+    const char *cls = real_get_class ? real_get_class(proxy) : NULL;
+    if (cls && strcmp(cls, "wl_surface") == 0 && opcode == 1 /* attach */ && args[0].o != NULL) {
+        if (xdg_surface_is_unconfigured(proxy)) {
+            if (debug_enabled()) {
+                fprintf(stderr, "[MALEOON-BRIDGE] Guarded premature wl_surface.attach(surf=%p, buf=%p) before xdg_surface.configure\n",
+                        proxy, args[0].o);
+            }
+            buf_mark_pending_release((struct wl_proxy *)args[0].o);
+            return;
+        }
+    }
+    if (cls && strcmp(cls, "xdg_surface") == 0 && opcode == 4 /* ack_configure */) {
+        xdg_track_mark_configured(proxy);
+    }
+    if (cls && ((strcmp(cls, "xdg_surface") == 0 && opcode == 0) ||
+                (strcmp(cls, "wl_surface") == 0 && opcode == 0))) {
+        xdg_track_destroy_proxy(proxy);
+    }
+
     void (*real_ma)(struct wl_proxy *, uint32_t, union wl_argument *) = wl_real("wl_proxy_marshal_array");
     if (real_ma) real_ma(proxy, opcode, args);
 }
