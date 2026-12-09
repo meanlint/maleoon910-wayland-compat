@@ -6,6 +6,8 @@
 > - 本项目为非官方独立开源互操作兼容层（MIT License），与华为技术有限公司及麒麟软件有限公司无任何关联。
 > - **本仓库不包含任何华为或麒麟专有闭源驱动、编译器或固件二进制文件。**
 > - 用户需使用本项目提供的 `scripts/extract-blobs.sh`，从自己合法拥有的擎云电脑原厂预装系统（Kylin V10 / UOS）中本地提取所需的闭源库与固件。
+>
+> **配套系统性能调优项目（Fedora）**：如果在 Fedora 上开启 GPU 硬件加速后仍感觉桌面卡顿（Fedora 默认 `tuned` 将 CPU 降频至 418 MHz、原厂 5.10 内核缺少 `zswap` 与 `zstd` initramfs 支持），建议同时配合安装 [kirin9000c-fedora-tuning](https://github.com/meanlint/kirin9000c-fedora-tuning)（提供预打包通用 `noarch` RPM，一键完成 CPU 满频调频方案、动态 ZRAM 与 `dracut` gzip 兼容配置）。
 
 ---
 
