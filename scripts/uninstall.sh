@@ -2,19 +2,28 @@
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
-    echo "请使用 root 或 sudo 运行: sudo $0 [--target /]" >&2
+    echo "请使用 root 或 sudo 运行: sudo $0 [--target /] [--libdir <dir>]" >&2
     exit 1
 fi
 
 TARGET="/"
+LIBDIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) TARGET="$2"; shift 2 ;;
-        -h|--help) echo "用法: sudo $0 [--target <root>]"; exit 0 ;;
+        --libdir) LIBDIR="$2"; shift 2 ;;
+        -h|--help) echo "用法: sudo $0 [--target <root>] [--libdir <dir>]"; exit 0 ;;
         *) echo "未知参数: $1" >&2; exit 1 ;;
     esac
 done
 TARGET="${TARGET%/}"
+
+LIBDIRS=()
+if [ -n "$LIBDIR" ]; then
+    LIBDIRS=("${LIBDIR%/}")
+else
+    LIBDIRS=(/usr/lib64 /usr/lib/aarch64-linux-gnu /usr/lib)
+fi
 
 echo "[1/3] 卸载 Flatpak GL 扩展并移除 GLVND / GBM 插件、Plasma Wayland 配置与 udev/Vulkan 规则..."
 if [ -z "$TARGET" ] && [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
@@ -22,13 +31,18 @@ if [ -z "$TARGET" ] && [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
 elif [ -n "$TARGET" ] && [ -x "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl" ]; then
     chroot "$TARGET" /usr/libexec/maleoon910-sync-flatpak-gl uninstall --rpm-hook 2>/dev/null || true
 fi
+
+for d in "${LIBDIRS[@]}"; do
+    rm -f "${TARGET}${d}/libEGL_maleoon910.so.0" "${TARGET}${d}/gbm/hisi-dpu_gbm.so"
+    rm -rf "${TARGET}${d}/maleoon910-gles" "${TARGET}${d}/maleoon910"
+done
+
 rm -f \
     "${TARGET}/etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service" \
     "${TARGET}/usr/lib/systemd/system/maleoon910-flatpak-gl.service" \
     "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl" \
     "${TARGET}/usr/libexec/maleoon910-plasma-keyboard" \
-    "${TARGET}/usr/lib64/libEGL_maleoon910.so.0" \
-    "${TARGET}/usr/lib64/gbm/hisi-dpu_gbm.so" \
+    "${TARGET}/usr/libexec/maleoon910-bin/plasma-keyboard" \
     "${TARGET}/usr/share/glvnd/egl_vendor.d/10_maleoon910.json" \
     "${TARGET}/etc/xdg/plasma-workspace/env/90-maleoon910.sh" \
     "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh" \
@@ -42,14 +56,14 @@ rm -f \
     "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json" \
     "${TARGET}/etc/ld.so.conf.d/99-maleoon910.conf"
 rmdir \
+    "${TARGET}/usr/libexec/maleoon910-bin" \
     "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d" \
     "${TARGET}/etc/systemd/user/plasma-login-kwin_wayland.service.d" \
     "${TARGET}/etc/systemd/user/plasma-login.service.d" \
     "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d" 2>/dev/null || true
 
-echo "[2/3] 移除隔离目录、状态目录、工具脚本与 GPU 固件..."
-rm -rf "${TARGET}/usr/lib64/maleoon910-gles" "${TARGET}/usr/lib64/maleoon910" \
-    "${TARGET}/usr/share/maleoon910-wayland-compat" "${TARGET}/var/lib/maleoon910-wayland-compat"
+echo "[2/3] 移除状态目录、工具脚本与 GPU 固件..."
+rm -rf "${TARGET}/usr/share/maleoon910-wayland-compat" "${TARGET}/var/lib/maleoon910-wayland-compat"
 rm -f "${TARGET}/usr/bin/maleoon910-verify" "${TARGET}/vendor/firmware/jmcp_riscv_cf.bin"
 
 echo "[3/3] 刷新动态库缓存..."

@@ -30,6 +30,13 @@
 
 #include "maleoon_gbm_abi.h"
 
+#ifndef MALEOON_DIR
+#define MALEOON_DIR "/usr/lib64/maleoon910"
+#endif
+#ifndef MALEOON_SHIM_DIR
+#define MALEOON_SHIM_DIR "/usr/lib64/maleoon910-gles"
+#endif
+
 typedef void *EGLDisplay;
 typedef void *EGLConfig;
 typedef void *EGLContext;
@@ -152,13 +159,13 @@ static void *hisi(void) {
         pthread_mutex_lock(&mu);
         if (!h) {
             if (!dlsym(RTLD_DEFAULT, "wl_proxy_ref")) {
-                if (!dlopen("/usr/lib64/maleoon910-gles/libmaleoon_wl_shim.so",
+                if (!dlopen(MALEOON_SHIM_DIR "/libmaleoon_wl_shim.so",
                             RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE)) {
                     dlopen("libmaleoon_wl_shim.so",
                            RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE);
                 }
             }
-            h = dlopen("/usr/lib64/maleoon910/libGFX_hisi.so.0.8.0",
+            h = dlopen(MALEOON_DIR "/libGFX_hisi.so.0.8.0",
                        RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
             if (!h) {
                 h = dlopen("libGFX_hisi.so.0.8.0",

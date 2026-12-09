@@ -12,23 +12,30 @@ BRIDGE_SANDBOX_PATH="/usr/lib/aarch64-linux-gnu/GL/host/lib/libmaleoon_wl_bridge
 STATE_DIR="${MALEOON_STATE_DIR:-/var/lib/maleoon910-wayland-compat}"
 STAMP_FILE="${STATE_DIR}/flatpak-gl.stamp"
 FP_SYS_DIR="${FLATPAK_SYSTEM_DIR:-/var/lib/flatpak}"
-SCHEMA_VERSION="1.2.1"
+SCHEMA_VERSION="1.2.3"
 
 ACTION="install"
 FORCE=0
 RPM_HOOK=0
 ENABLE_DEVICE_ALL=1
+ENABLE_GLOBAL_OVERRIDE=1
+LIBDIR_ARG="${MALEOON_LIBDIR:-}"
+APP_IDS=()
 
 usage() {
     cat <<EOF
-用法: $(basename "$0") [install|uninstall|status] [选项]
-  install          将宿主机 Maleoon 910 驱动同步为 Flatpak 扩展 ${EXT_REF}（默认动作）
-  uninstall        卸载 ${EXT_REF} 并移除本项目添加的系统级 Flatpak override
-  status           查看当前 Flatpak GL 扩展与系统级 override 状态
+用法: $(basename "$0") [install|uninstall|status|check-fresh] [选项]
+  install               将宿主机 Maleoon 910 驱动同步为 Flatpak 扩展 ${EXT_REF}（默认动作）
+  uninstall             卸载 ${EXT_REF} 并移除本项目添加的系统级 Flatpak override
+  status                查看当前 Flatpak GL 扩展、指纹同步状态与 override 配置
+  check-fresh           静默校验宿主机驱动指纹与已同步标记是否一致（0=最新，1=过期或未同步）
 选项:
-  --force          忽略版本指纹与 chroot 检测，强制重新同步
-  --no-device-all  不自动设置系统级 flatpak override --device=all
-  --rpm-hook       供 RPM/systemd 钩子调用（离线/未装 flatpak 时安全跳过并返回 0）
+  --libdir <dir>        指定宿主机库目录（默认自动探测 /usr/lib64 或 /usr/lib/aarch64-linux-gnu）
+  --force               忽略版本指纹与 chroot 检测，强制重新同步
+  --no-device-all       不自动设置 --device=all（仅配置 LD_PRELOAD）
+  --no-global-override  仅安装 GL 扩展，不写入全局 /var/lib/flatpak/overrides/global
+  --app <app-id>        仅对指定 Flatpak 应用配置/移除 override（可多次指定，隐含不改全局）
+  --rpm-hook            供 RPM/systemd 钩子调用（离线/未装 flatpak 时安全跳过并返回 0）
 EOF
 }
 
@@ -37,13 +44,34 @@ while [ $# -gt 0 ]; do
         install|sync) ACTION="install"; shift ;;
         uninstall|remove) ACTION="uninstall"; shift ;;
         status) ACTION="status"; shift ;;
+        check-fresh) ACTION="check-fresh"; shift ;;
+        --libdir) LIBDIR_ARG="$2"; shift 2 ;;
         --force) FORCE=1; shift ;;
         --no-device-all) ENABLE_DEVICE_ALL=0; shift ;;
+        --no-global-override) ENABLE_GLOBAL_OVERRIDE=0; shift ;;
+        --app) APP_IDS+=("$2"); ENABLE_GLOBAL_OVERRIDE=0; shift 2 ;;
         --rpm-hook) RPM_HOOK=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "未知参数: $1" >&2; usage >&2; exit 1 ;;
     esac
 done
+
+detect_libdir() {
+    if [ -n "$LIBDIR_ARG" ]; then
+        echo "${LIBDIR_ARG%/}"
+        return
+    fi
+    local d
+    for d in /usr/lib64 /usr/lib/aarch64-linux-gnu /usr/lib; do
+        if [ -f "${d}/libEGL_maleoon910.so.0" ] || [ -f "${d}/maleoon910/libGFX_hisi.so.0.8.0" ]; then
+            echo "$d"
+            return
+        fi
+    done
+    echo "/usr/lib64"
+}
+
+LIBDIR="$(detect_libdir)"
 
 is_offline_or_chroot() {
     if [ ! -r /proc/sys/kernel/random/boot_id ] || [ ! -e /dev/zero ]; then
@@ -62,19 +90,19 @@ is_offline_or_chroot() {
 
 compute_fingerprint() {
     {
-        printf 'schema=%s device_all=%s\n' "$SCHEMA_VERSION" "$ENABLE_DEVICE_ALL"
+        printf 'schema=%s libdir=%s\n' "$SCHEMA_VERSION" "$LIBDIR"
         sha256sum \
-            /usr/lib64/libEGL_maleoon910.so.0 \
-            /usr/lib64/gbm/hisi-dpu_gbm.so \
-            /usr/lib64/maleoon910-gles/libmaleoon_wl_shim.so \
-            /usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so \
-            /usr/lib64/maleoon910/libGFX_hisi.so.0.8.0 \
-            /usr/lib64/maleoon910/libhvgr.so
+            "${LIBDIR}/libEGL_maleoon910.so.0" \
+            "${LIBDIR}/gbm/hisi-dpu_gbm.so" \
+            "${LIBDIR}/maleoon910-gles/libmaleoon_wl_shim.so" \
+            "${LIBDIR}/maleoon910-gles/libmaleoon_wl_bridge.so" \
+            "${LIBDIR}/maleoon910/libGFX_hisi.so.0.8.0" \
+            "${LIBDIR}/maleoon910/libhvgr.so"
     } | sha256sum | awk '{print $1}'
 }
 
-cleanup_global_override() {
-    local ov="${FP_SYS_DIR}/overrides/global"
+cleanup_override_file() {
+    local ov="$1"
     [ -f "$ov" ] || return 0
 
     local tmp
@@ -120,7 +148,28 @@ cleanup_global_override() {
     fi
 }
 
+apply_override() {
+    local target="${1:-}"
+    local args=(--system "--env=LD_PRELOAD=${BRIDGE_SANDBOX_PATH}")
+    if [ "$ENABLE_DEVICE_ALL" -eq 1 ]; then
+        args+=(--device=all)
+    fi
+    if [ -n "$target" ]; then
+        flatpak override "${args[@]}" "$target"
+    else
+        flatpak override "${args[@]}"
+    fi
+}
+
+do_check_fresh() {
+    [ -f "$STAMP_FILE" ] || exit 1
+    local cur
+    cur="$(compute_fingerprint 2>/dev/null || true)"
+    [ -n "$cur" ] && [ "$(cat "$STAMP_FILE" 2>/dev/null || true)" = "$cur" ]
+}
+
 do_status() {
+    echo "宿主机库目录 (LIBDIR): ${LIBDIR}"
     if ! command -v flatpak >/dev/null 2>&1; then
         echo "flatpak: 未安装"
         exit 0
@@ -131,7 +180,14 @@ do_status() {
         echo "Flatpak GL 扩展: 未安装 (${EXT_REF})"
     fi
     if [ -f "$STAMP_FILE" ]; then
-        echo "同步标记: $(cat "$STAMP_FILE")"
+        local saved cur
+        saved="$(cat "$STAMP_FILE" 2>/dev/null || true)"
+        cur="$(compute_fingerprint 2>/dev/null || true)"
+        if [ -n "$cur" ] && [ "$saved" = "$cur" ]; then
+            echo "同步标记: ${saved} (最新)"
+        else
+            echo "同步标记: ${saved} (已过期，需重新同步)"
+        fi
     else
         echo "同步标记: 未生成"
     fi
@@ -139,7 +195,7 @@ do_status() {
         echo "--- ${FP_SYS_DIR}/overrides/global ---"
         cat "${FP_SYS_DIR}/overrides/global"
     else
-        echo "系统级 Flatpak override: 无"
+        echo "系统级全局 Flatpak override: 无"
     fi
 }
 
@@ -149,8 +205,17 @@ do_uninstall() {
         exit 1
     fi
 
+    if [ "${#APP_IDS[@]}" -gt 0 ]; then
+        local app
+        for app in "${APP_IDS[@]}"; do
+            cleanup_override_file "${FP_SYS_DIR}/overrides/${app}"
+            echo "[maleoon910] 已清理应用级 Flatpak override: ${app}"
+        done
+        exit 0
+    fi
+
     rm -f "$STAMP_FILE"
-    cleanup_global_override
+    cleanup_override_file "${FP_SYS_DIR}/overrides/global"
 
     if ! command -v flatpak >/dev/null 2>&1; then
         exit 0
@@ -193,43 +258,43 @@ do_install() {
         exit 1
     fi
 
+    local req
     for req in \
-        /usr/lib64/libEGL_maleoon910.so.0 \
-        /usr/lib64/gbm/hisi-dpu_gbm.so \
-        /usr/lib64/maleoon910-gles/libmaleoon_wl_shim.so \
-        /usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so \
-        /usr/lib64/maleoon910/libGFX_hisi.so.0.8.0 \
-        /usr/lib64/maleoon910/libhvgr.so; do
+        "${LIBDIR}/libEGL_maleoon910.so.0" \
+        "${LIBDIR}/gbm/hisi-dpu_gbm.so" \
+        "${LIBDIR}/maleoon910-gles/libmaleoon_wl_shim.so" \
+        "${LIBDIR}/maleoon910-gles/libmaleoon_wl_bridge.so" \
+        "${LIBDIR}/maleoon910/libGFX_hisi.so.0.8.0" \
+        "${LIBDIR}/maleoon910/libhvgr.so"; do
         if [ ! -f "$req" ]; then
             echo "错误: 缺少宿主机驱动文件 $req" >&2
             exit 1
         fi
     done
 
-    local fp
+    local fp need_ext=1
     fp="$(compute_fingerprint)"
     if [ "$FORCE" -eq 0 ] && [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE" 2>/dev/null || true)" = "$fp" ]; then
-        if flatpak info --system "$EXT_REF" >/dev/null 2>&1 && \
-           grep -qF "LD_PRELOAD=${BRIDGE_SANDBOX_PATH}" "${FP_SYS_DIR}/overrides/global" 2>/dev/null; then
-            echo "[maleoon910] Flatpak GL 扩展 ${EXT_REF} 已是最新，无需重复同步。"
-            exit 0
+        if flatpak info --system "$EXT_REF" >/dev/null 2>&1; then
+            need_ext=0
         fi
     fi
 
-    local work ext_dir repo_dir bundle
-    work="$(mktemp -d /tmp/maleoon910-flatpak-gl.XXXXXX)"
-    trap "rm -rf \"$work\"" EXIT
-    ext_dir="${work}/ext"
-    repo_dir="${work}/repo"
-    bundle="${work}/maleoon910-gl-host.flatpak"
+    if [ "$need_ext" -eq 1 ]; then
+        local work ext_dir repo_dir bundle
+        work="$(mktemp -d /tmp/maleoon910-flatpak-gl.XXXXXX)"
+        trap "rm -rf \"$work\"" EXIT
+        ext_dir="${work}/ext"
+        repo_dir="${work}/repo"
+        bundle="${work}/maleoon910-gl-host.flatpak"
 
-    mkdir -p \
-        "${ext_dir}/files/lib/gbm" \
-        "${ext_dir}/files/glvnd/egl_vendor.d" \
-        "${ext_dir}/files/vulkan/icd.d" \
-        "${repo_dir}"
+        mkdir -p \
+            "${ext_dir}/files/lib/gbm" \
+            "${ext_dir}/files/glvnd/egl_vendor.d" \
+            "${ext_dir}/files/vulkan/icd.d" \
+            "${repo_dir}"
 
-    cat > "${ext_dir}/metadata" <<EOF
+        cat > "${ext_dir}/metadata" <<EOF
 [Runtime]
 name=${EXT_ID}
 runtime=org.freedesktop.Platform/${ARCH}/${EXT_BRANCH}
@@ -239,16 +304,16 @@ sdk=org.freedesktop.Sdk/${ARCH}/${EXT_BRANCH}
 ref=runtime/org.freedesktop.Platform/${ARCH}/${EXT_BRANCH}
 EOF
 
-    cp -a /usr/lib64/maleoon910/. "${ext_dir}/files/lib/"
-    if [ ! -e "${ext_dir}/files/lib/libGFX_hisi.so.0" ]; then
-        ln -s libGFX_hisi.so.0.8.0 "${ext_dir}/files/lib/libGFX_hisi.so.0"
-    fi
-    install -Dm755 /usr/lib64/libEGL_maleoon910.so.0 "${ext_dir}/files/lib/libEGL_maleoon910.so.0"
-    install -Dm755 /usr/lib64/maleoon910-gles/libmaleoon_wl_shim.so "${ext_dir}/files/lib/libmaleoon_wl_shim.so"
-    install -Dm755 /usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so "${ext_dir}/files/lib/libmaleoon_wl_bridge.so"
-    install -Dm755 /usr/lib64/gbm/hisi-dpu_gbm.so "${ext_dir}/files/lib/gbm/hisi-dpu_gbm.so"
+        cp -a "${LIBDIR}/maleoon910/." "${ext_dir}/files/lib/"
+        if [ ! -e "${ext_dir}/files/lib/libGFX_hisi.so.0" ]; then
+            ln -s libGFX_hisi.so.0.8.0 "${ext_dir}/files/lib/libGFX_hisi.so.0"
+        fi
+        install -Dm755 "${LIBDIR}/libEGL_maleoon910.so.0" "${ext_dir}/files/lib/libEGL_maleoon910.so.0"
+        install -Dm755 "${LIBDIR}/maleoon910-gles/libmaleoon_wl_shim.so" "${ext_dir}/files/lib/libmaleoon_wl_shim.so"
+        install -Dm755 "${LIBDIR}/maleoon910-gles/libmaleoon_wl_bridge.so" "${ext_dir}/files/lib/libmaleoon_wl_bridge.so"
+        install -Dm755 "${LIBDIR}/gbm/hisi-dpu_gbm.so" "${ext_dir}/files/lib/gbm/hisi-dpu_gbm.so"
 
-    cat > "${ext_dir}/files/glvnd/egl_vendor.d/10_maleoon910.json" <<'EOF'
+        cat > "${ext_dir}/files/glvnd/egl_vendor.d/10_maleoon910.json" <<'EOF'
 {
     "file_format_version" : "1.0.0",
     "ICD" : {
@@ -257,7 +322,7 @@ EOF
 }
 EOF
 
-    cat > "${ext_dir}/files/vulkan/icd.d/maleoon_vulkan.json" <<'EOF'
+        cat > "${ext_dir}/files/vulkan/icd.d/maleoon_vulkan.json" <<'EOF'
 {
     "file_format_version" : "1.0.0",
     "ICD" : {
@@ -267,34 +332,45 @@ EOF
 }
 EOF
 
-    echo "[maleoon910] 正在生成并安装标准 Flatpak GL 扩展 ${EXT_REF} ..."
-    flatpak build-export --runtime --arch="${ARCH}" --no-update-summary \
-        "${repo_dir}" "${ext_dir}" "${EXT_BRANCH}" >/dev/null
-    flatpak build-bundle --runtime --arch="${ARCH}" \
-        "${repo_dir}" "${bundle}" "${EXT_ID}" "${EXT_BRANCH}" >/dev/null
+        echo "[maleoon910] 正在生成并安装标准 Flatpak GL 扩展 ${EXT_REF} ..."
+        flatpak build-export --runtime --arch="${ARCH}" --no-update-summary \
+            "${repo_dir}" "${ext_dir}" "${EXT_BRANCH}" >/dev/null
+        flatpak build-bundle --runtime --arch="${ARCH}" \
+            "${repo_dir}" "${bundle}" "${EXT_ID}" "${EXT_BRANCH}" >/dev/null
 
-    if flatpak info --system "${EXT_REF}" >/dev/null 2>&1; then
-        flatpak install --system -y --noninteractive --reinstall "${bundle}"
-    else
-        flatpak install --system -y --noninteractive "${bundle}"
+        if flatpak info --system "${EXT_REF}" >/dev/null 2>&1; then
+            flatpak install --system -y --noninteractive --reinstall "${bundle}"
+        else
+            flatpak install --system -y --noninteractive "${bundle}"
+        fi
+
+        mkdir -p "$STATE_DIR"
+        printf '%s\n' "$fp" > "$STAMP_FILE"
     fi
 
-    if [ "$ENABLE_DEVICE_ALL" -eq 1 ]; then
-        flatpak override --system \
-            --device=all \
-            --env="LD_PRELOAD=${BRIDGE_SANDBOX_PATH}"
-    else
-        flatpak override --system \
-            --env="LD_PRELOAD=${BRIDGE_SANDBOX_PATH}"
+    if [ "${#APP_IDS[@]}" -gt 0 ]; then
+        local app
+        for app in "${APP_IDS[@]}"; do
+            apply_override "$app"
+            echo "[maleoon910] 已配置应用级 Flatpak override: ${app}"
+        done
+    elif [ "$ENABLE_GLOBAL_OVERRIDE" -eq 1 ]; then
+        if [ "$need_ext" -eq 1 ] || [ "$FORCE" -eq 1 ] || \
+           ! grep -qF "LD_PRELOAD=${BRIDGE_SANDBOX_PATH}" "${FP_SYS_DIR}/overrides/global" 2>/dev/null; then
+            apply_override ""
+        fi
     fi
 
-    mkdir -p "$STATE_DIR"
-    printf '%s\n' "$fp" > "$STAMP_FILE"
-    echo "[maleoon910] Flatpak GL 扩展 ${EXT_REF} 与系统级 override 同步完成。"
+    if [ "$need_ext" -eq 0 ] && [ "${#APP_IDS[@]}" -eq 0 ]; then
+        echo "[maleoon910] Flatpak GL 扩展 ${EXT_REF} 已是最新，无需重复同步。"
+    else
+        echo "[maleoon910] Flatpak GL 扩展 ${EXT_REF} 同步完成。"
+    fi
 }
 
 case "$ACTION" in
     install) do_install ;;
     uninstall) do_uninstall ;;
     status) do_status ;;
+    check-fresh) do_check_fresh ;;
 esac

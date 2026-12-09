@@ -11,10 +11,27 @@ pass() { printf '[PASS] %s\n' "$1"; PASS=$((PASS + 1)); }
 warn() { printf '[WARN] %s\n' "$1"; WARN=$((WARN + 1)); }
 fail() { printf '[FAIL] %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
-echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.2 GLVND + Native GBM + Flatpak GL) ==="
+detect_libdir() {
+    if [ -n "${MALEOON_LIBDIR:-}" ]; then
+        echo "${MALEOON_LIBDIR%/}"
+        return
+    fi
+    local d
+    for d in /usr/lib64 /usr/lib/aarch64-linux-gnu /usr/lib; do
+        if [ -f "${d}/libEGL_maleoon910.so.0" ] || [ -f "${d}/maleoon910/libGFX_hisi.so.0.8.0" ]; then
+            echo "$d"
+            return
+        fi
+    done
+    echo "/usr/lib64"
+}
+
+LIBDIR="$(detect_libdir)"
+
+echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.3 GLVND + Native GBM + Flatpak GL) ==="
+echo "Kernel: $(uname -r)  LIBDIR: ${LIBDIR}"
 
 # 1. Kernel & device nodes
-echo "Kernel: $(uname -r)"
 if [ -e /dev/hvgr0 ]; then
     if [ -r /dev/hvgr0 ] && [ -w /dev/hvgr0 ]; then
         pass "/dev/hvgr0 present and read/write accessible"
@@ -37,14 +54,15 @@ fi
 
 # 2. Installed blobs, GLVND ICD, native GBM plugin & Wayland bridge
 for f in \
-    /usr/lib64/maleoon910/libGFX_hisi.so.0.8.0 \
-    /usr/lib64/maleoon910/libhvgr.so \
+    "${LIBDIR}/maleoon910/libGFX_hisi.so.0.8.0" \
+    "${LIBDIR}/maleoon910/libhvgr.so" \
     /vendor/firmware/jmcp_riscv_cf.bin \
     /usr/share/glvnd/egl_vendor.d/10_maleoon910.json \
-    /usr/lib64/libEGL_maleoon910.so.0 \
-    /usr/lib64/gbm/hisi-dpu_gbm.so \
-    /usr/lib64/maleoon910-gles/libmaleoon_wl_shim.so \
-    /usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so; do
+    "${LIBDIR}/libEGL_maleoon910.so.0" \
+    "${LIBDIR}/gbm/hisi-dpu_gbm.so" \
+    "${LIBDIR}/maleoon910-gles/libmaleoon_wl_shim.so" \
+    "${LIBDIR}/maleoon910-gles/libmaleoon_wl_bridge.so" \
+    /usr/libexec/maleoon910-bin/plasma-keyboard; do
     if [ -f "$f" ]; then
         pass "Found $f"
     else
@@ -54,8 +72,8 @@ done
 
 # Ensure no stale v1.0.x LD_LIBRARY_PATH shadowing libs remain
 for old in libEGL.so.1 libGLESv2.so.2 libgbm.so.1 libwayland-egl.so.1; do
-    if [ -e "/usr/lib64/maleoon910-gles/$old" ]; then
-        warn "Legacy shim /usr/lib64/maleoon910-gles/$old still exists"
+    if [ -e "${LIBDIR}/maleoon910-gles/$old" ]; then
+        warn "Legacy shim ${LIBDIR}/maleoon910-gles/$old still exists"
     fi
 done
 
@@ -73,8 +91,8 @@ else
 fi
 
 case ":${LD_PRELOAD:-}:" in
-    *:/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so:*) pass "LD_PRELOAD contains libmaleoon_wl_bridge.so" ;;
-    *) warn "LD_PRELOAD does not contain libmaleoon_wl_bridge.so" ;;
+    *:"${LIBDIR}/maleoon910-gles/libmaleoon_wl_bridge.so":*) pass "LD_PRELOAD contains libmaleoon_wl_bridge.so" ;;
+    *) warn "LD_PRELOAD does not contain ${LIBDIR}/maleoon910-gles/libmaleoon_wl_bridge.so" ;;
 esac
 
 # 4. Live process checks (kwin_wayland & Xwayland)
@@ -142,10 +160,17 @@ if command -v vulkaninfo >/dev/null 2>&1; then
     fi
 fi
 
-# 6. Flatpak GL extension & system override
+# 6. Flatpak GL extension, fingerprint freshness & override
 if command -v flatpak >/dev/null 2>&1; then
     if flatpak info --system runtime/org.freedesktop.Platform.GL.host/aarch64/1.4 >/dev/null 2>&1; then
         pass "Flatpak GL extension runtime/org.freedesktop.Platform.GL.host/aarch64/1.4 installed"
+        if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
+            if /usr/libexec/maleoon910-sync-flatpak-gl check-fresh >/dev/null 2>&1; then
+                pass "Flatpak GL extension matches current host drivers"
+            else
+                warn "Flatpak GL extension is stale vs host drivers (run: sudo /usr/libexec/maleoon910-sync-flatpak-gl install)"
+            fi
+        fi
     else
         warn "Flatpak GL extension not synced yet (run: sudo /usr/libexec/maleoon910-sync-flatpak-gl install)"
     fi
@@ -153,8 +178,10 @@ if command -v flatpak >/dev/null 2>&1; then
        grep -qF 'LD_PRELOAD=/usr/lib/aarch64-linux-gnu/GL/host/lib/libmaleoon_wl_bridge.so' /var/lib/flatpak/overrides/global 2>/dev/null && \
        grep -qE '^devices=([^;]*;)*all(;|$)' /var/lib/flatpak/overrides/global 2>/dev/null; then
         pass "Flatpak global override configured (--device=all + Wayland bridge LD_PRELOAD)"
+    elif grep -qsF 'LD_PRELOAD=/usr/lib/aarch64-linux-gnu/GL/host/lib/libmaleoon_wl_bridge.so' /var/lib/flatpak/overrides/* 2>/dev/null; then
+        pass "Flatpak per-app override configured (Wayland bridge LD_PRELOAD)"
     else
-        warn "Flatpak global override not configured yet (run: sudo /usr/libexec/maleoon910-sync-flatpak-gl install)"
+        warn "Flatpak override not configured yet (run: sudo /usr/libexec/maleoon910-sync-flatpak-gl install)"
     fi
 fi
 

@@ -2,9 +2,13 @@ CC ?= gcc
 CFLAGS ?= -O2 -fPIC -Wall -Wextra
 
 BUILD_DIR ?= build
-RUNTIME_MALEOON_DIR ?= /usr/lib64/maleoon910
-RUNTIME_SHIM_DIR ?= /usr/lib64/maleoon910-gles
+LIBDIR ?= $(shell if [ -d /usr/lib/aarch64-linux-gnu/gbm ] || [ -e /usr/lib/aarch64-linux-gnu/libgbm.so.1 ]; then echo /usr/lib/aarch64-linux-gnu; elif [ -d /usr/lib64 ]; then echo /usr/lib64; else echo /usr/lib; fi)
+RUNTIME_MALEOON_DIR ?= $(LIBDIR)/maleoon910
+RUNTIME_SHIM_DIR ?= $(LIBDIR)/maleoon910-gles
+GBM_DIR ?= $(LIBDIR)/gbm
 
+PLUGIN_DEFINES = -DMALEOON_DIR='"$(RUNTIME_MALEOON_DIR)"' \
+                 -DMALEOON_SHIM_DIR='"$(RUNTIME_SHIM_DIR)"'
 PLUGIN_LDFLAGS = -ldl -lpthread -Wl,-z,nodelete \
                  -Wl,-rpath,'$(RUNTIME_MALEOON_DIR):$(RUNTIME_SHIM_DIR):$$ORIGIN:$$ORIGIN/..'
 
@@ -26,10 +30,10 @@ $(BUILD_DIR)/libmaleoon_wl_bridge.so: src/maleoon_wl_bridge.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -shared -Wl,-soname,libmaleoon_wl_bridge.so $< -ldl -lpthread -o $@
 
 $(BUILD_DIR)/libEGL_maleoon910.so.0: src/maleoon_glvnd_egl.c src/maleoon_gbm_abi.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -Isrc -shared -Wl,-soname,libEGL_maleoon910.so.0 $< $(PLUGIN_LDFLAGS) -o $@
+	$(CC) $(CFLAGS) $(PLUGIN_DEFINES) -Isrc -shared -Wl,-soname,libEGL_maleoon910.so.0 $< $(PLUGIN_LDFLAGS) -o $@
 
 $(BUILD_DIR)/hisi-dpu_gbm.so: src/maleoon_gbm_backend.c src/maleoon_gbm_abi.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -Isrc -shared -Wl,-soname,hisi-dpu_gbm.so $< $(PLUGIN_LDFLAGS) -o $@
+	$(CC) $(CFLAGS) $(PLUGIN_DEFINES) -Isrc -shared -Wl,-soname,hisi-dpu_gbm.so $< $(PLUGIN_LDFLAGS) -o $@
 
 clean:
 	rm -rf $(BUILD_DIR)

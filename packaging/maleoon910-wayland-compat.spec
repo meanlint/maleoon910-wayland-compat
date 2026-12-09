@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.2
+Version:        1.2.3
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -43,7 +43,7 @@ overwriting any system Mesa/GLVND files or stripping kwin_wayland capabilities.
 %setup -q -n maleoon910-wayland-compat-%{version}
 
 %build
-make clean all
+make LIBDIR=%{_libdir} clean all
 
 %install
 rm -rf %{buildroot}
@@ -72,7 +72,7 @@ chmod 755 %{buildroot}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.s
 
 install -Dm755 scripts/verify.sh %{buildroot}/usr/bin/maleoon910-verify
 install -Dm755 scripts/sync-flatpak-gl.sh %{buildroot}/usr/libexec/maleoon910-sync-flatpak-gl
-install -Dm755 scripts/plasma-keyboard-wrapper.sh %{buildroot}/usr/libexec/maleoon910-plasma-keyboard
+install -Dm755 scripts/plasma-keyboard-wrapper.sh %{buildroot}/usr/libexec/maleoon910-bin/plasma-keyboard
 install -Dm644 config/systemd-system/maleoon910-flatpak-gl.service %{buildroot}/usr/lib/systemd/system/maleoon910-flatpak-gl.service
 mkdir -p %{buildroot}/var/lib/maleoon910-wayland-compat
 install -Dm644 README.md %{buildroot}/usr/share/doc/%{name}/README.md
@@ -130,7 +130,8 @@ fi
 %doc /usr/share/doc/%{name}/README.md
 /usr/bin/maleoon910-verify
 /usr/libexec/maleoon910-sync-flatpak-gl
-/usr/libexec/maleoon910-plasma-keyboard
+%dir /usr/libexec/maleoon910-bin
+/usr/libexec/maleoon910-bin/plasma-keyboard
 /usr/lib/systemd/system/maleoon910-flatpak-gl.service
 %dir /var/lib/maleoon910-wayland-compat
 /vendor/firmware/jmcp_riscv_cf.bin
@@ -152,6 +153,12 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Wed Dec 09 2026 maleoon910-wayland-compat contributors - 1.2.3-1
+- Replace fragile ExecStart= override in plasma-login-kwin_wayland drop-in with PATH-based /usr/libexec/maleoon910-bin/plasma-keyboard wrapper on both login and user KWin Wayland sessions, covering virtual keyboard in user sessions too while staying decoupled from upstream ExecStart changes.
+- Add --no-global-override and --app <app-id> per-app override support plus check-fresh subcommand to /usr/libexec/maleoon910-sync-flatpak-gl.
+- Remove ConditionPathExists=!/.../flatpak-gl.stamp from maleoon910-flatpak-gl.service so manual host blob updates are detected and re-synced automatically on next boot; add Flatpak freshness check to maleoon910-verify.
+- Parameterize LIBDIR across Makefile, C plugins (-DMALEOON_DIR/-DMALEOON_SHIM_DIR), install.sh, uninstall.sh, sync-flatpak-gl.sh, verify.sh, and env/wrapper scripts to support both /usr/lib64 and /usr/lib/aarch64-linux-gnu multiarch layouts.
+
 * Tue Dec 08 2026 maleoon910-wayland-compat contributors - 1.2.2-1
 - Fix Plasma Login Manager virtual keyboard (plasma-keyboard) crashing 5x on boot with EGL_NOT_INITIALIZED (0x3001) and filling /var/lib/systemd/coredump: because kwin_wayland carries cap_sys_nice=ep (AT_SECURE=1), glibc strips LD_PRELOAD before KWin spawns --inputmethod; ship /usr/libexec/maleoon910-plasma-keyboard wrapper and point plasma-login-kwin_wayland.service drop-in to it.
 

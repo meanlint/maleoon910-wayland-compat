@@ -31,12 +31,12 @@
 4. **类 NVIDIA 标准 Flatpak GL 扩展（`scripts/sync-flatpak-gl.sh` → `runtime/org.freedesktop.Platform.GL.host/aarch64/1.4`）**
    - 利用上游 Flatpak 内置的 `active-gl-driver = ["default", "host"]` 自动发现机制，本地就地打包并安装标准扩展 `org.freedesktop.Platform.GL.host//1.4`，**无需设置 `FLATPAK_GL_DRIVERS`**，所有 Freedesktop / GNOME / KDE Runtime 自动合并 `glvnd/egl_vendor.d`、`lib/gbm` 与 `vulkan/icd.d`。
    - `libEGL_maleoon910.so.0` 与 `hisi-dpu_gbm.so` 内置宿主机绝对路径 → `$ORIGIN` / `$ORIGIN/..` soname 双模式 `dlopen` 回退，同一份插件二进制同时服务宿主机与 Flatpak 沙箱。
-   - RPM `%posttrans`、`%filetriggerin -- /usr/bin/flatpak` 与 systemd 首次启动服务（`maleoon910-flatpak-gl.service`）自动完成扩展安装/升级及系统级 `flatpak override --system`（默认自动启用 `--device=all` 以暴露 `/dev/hvgr0`，并注入沙箱内 `libmaleoon_wl_bridge.so`），卸载 RPM 时自动清理。
-5. **KWin / `hisi-dpu` / Xwayland 最小化配置（`config/`）**
+   - RPM `%posttrans`、`%filetriggerin -- /usr/bin/flatpak` 与 systemd 开机服务（`maleoon910-flatpak-gl.service`，每次开机轻量核对 6 个核心库指纹并在驱动变更时自动刷新）共同维护扩展生命周期；默认开启系统级 `flatpak override --system`（`--device=all` 与沙箱内 `libmaleoon_wl_bridge.so`）以便桌面应用开箱即用，也支持 `--no-global-override` / `--app <app-id>` 按应用精准注入（注：全局模式下极少数不挂载 GL 扩展的纯 CLI Flatpak Runtime 会由 `ld.so` 打印一条无害的预加载告警）。
+5. **KWin / `hisi-dpu` / 虚拟键盘 / Xwayland 最小化配置（`config/`）**
    - **`KWIN_DRM_USE_MODIFIERS=0`**：解决 `hisi-dpu` 内核驱动声明 `ADDFB2_MODIFIERS` 但平面 `IN_FORMATS` 列表为空导致的 KWin 6 黑屏问题。
    - **`KWIN_COMPOSE=O2ES` 与 `KWIN_DISABLE_VULKAN=1`**：强制 KWin 合成器使用 Maleoon 910 GLES 3.2，防止抢占 `/dev/dri/card0`（不影响客户端应用正常使用 Vulkan 1.2）。
    - **`XWAYLAND_NO_GLAMOR=1`**：上游发行版 `Xwayland` 缺少华为/麒麟原厂 `glamor_get_soc_type` 补丁，使用 `wl_shm` 提交可彻底避免 24-bit `XR24` X11 窗口（如蓝信等）花屏，同时 X11 3D/GLX/EGL 应用通过 GLVND 自动走 Mesa `llvmpipe`（OpenGL 4.6）。
-   - **完整保留 `kwin_wayland` 的 `cap_sys_nice+ep`**：因不再使用 `LD_LIBRARY_PATH`，无需剥离系统二进制文件能力位。
+   - **完整保留 `kwin_wayland` 的 `cap_sys_nice+ep` 并兼容 `plasma-keyboard`**：因不再使用 `LD_LIBRARY_PATH`，无需剥离系统二进制文件能力位；通过在登录与用户会话 KWin drop-in 中前置 `PATH=/usr/libexec/maleoon910-bin:...`（不覆写上游 `ExecStart=`），解决 `AT_SECURE=1` 剥离 `LD_PRELOAD` 导致 `plasma-keyboard` 崩溃的问题。
 
 ---
 
@@ -54,8 +54,8 @@
 ### 2. 内核与发行版兼容性
 
 - **内核要求**：**必须**运行包含华为 `hvgr`（`/dev/hvgr0`）与 `hisi-dpu`（`/dev/dri/card0`、`/dev/dri/renderD128`）驱动的原厂内核（实测基线：`5.10.97-33-9000c`）。
-- **已实测系统**：**Fedora 45 (`aarch64`) + KDE Plasma 6.8 (Wayland) + Mesa 26.2 + libglvnd 1.7**。
-- **其他 aarch64 发行版**：支持 `libglvnd` 与 Mesa GBM 外部后端插件（Mesa ≥ 21.2）的发行版（Fedora、Debian、Ubuntu、Arch Linux ARM 等）均可执行 `make` 本机编译安装。
+- **已实测系统**：**Fedora 45 (`aarch64`, `/usr/lib64` 布局) + KDE Plasma 6.8 (Wayland) + Mesa 26.2 + libglvnd 1.7**。
+- **其他 aarch64 发行版（未实机验证）**：需满足 `libglvnd` + **Mesa ≥ 21.2**（外部 GBM 后端插件接口）。`Makefile`、`install.sh` 及全部运行时脚本已将 `LIBDIR` 参数化（自动探测 `/usr/lib/aarch64-linux-gnu` 与 `/usr/lib64`，也支持 `LIBDIR=...` / `--libdir` 手动指定），但 Debian / Ubuntu / Arch Linux ARM 等尚未做端到端实机验证。
 
 ### 3. 图形栈与应用支持现状
 
@@ -143,11 +143,13 @@ vulkaninfo --summary
   ```bash
   __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json <应用>
   ```
-- **Flatpak GL 扩展手动管理**（通常由 RPM / 首次开机服务自动完成）：
+- **Flatpak GL 扩展手动管理**（通常由 RPM / 开机同步服务自动完成）：
   ```bash
   /usr/libexec/maleoon910-sync-flatpak-gl status
   sudo /usr/libexec/maleoon910-sync-flatpak-gl install --force
-  # 若不希望全局放行 --device=all，可改用 --no-device-all 后对单个应用单独 flatpak override --device=all <app-id>
+  # 若不希望全局注入 LD_PRELOAD 或全局放行 --device=all，可改为按应用精准配置：
+  sudo /usr/libexec/maleoon910-sync-flatpak-gl uninstall
+  sudo /usr/libexec/maleoon910-sync-flatpak-gl install --no-global-override --app com.github.tchx84.Flatseal
   ```
 - **仅临时关闭客户端协议桥接（保留 KWin 硬合成）**：`sudo rm -f /etc/xdg/plasma-workspace/env/90-maleoon910.sh`
 - **完整卸载**：

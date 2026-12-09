@@ -2,7 +2,6 @@
 Description=Sync Maleoon 910 GPU drivers into Flatpak GL extension (org.freedesktop.Platform.GL.host//1.4)
 After=local-fs.target
 ConditionPathExists=/usr/bin/flatpak
-ConditionPathExists=!/var/lib/maleoon910-wayland-compat/flatpak-gl.stamp
 
 [Service]
 Type=oneshot
