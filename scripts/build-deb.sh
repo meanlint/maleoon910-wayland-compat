@@ -185,13 +185,18 @@ if [ "$kwin_needs_no_ams" -eq 1 ]; then
     mkdir -p /etc/environment.d /etc/systemd/user/plasma-kwin_wayland.service.d
     cat > /etc/environment.d/91-kwin-hisi-drm-no-ams.conf <<'CONF'
 # Auto-generated for KWin <= 6.3 on Kirin 9000C (hisi-dpu):
-# DrmPlane::init() ignores KWIN_DRM_USE_MODIFIERS=0 and gets 0 formats from
-# hisi-dpu's 0-modifier IN_FORMATS blob; legacy KMS bypasses DrmPlane IN_FORMATS.
+# 1) DrmPlane::init() ignores KWIN_DRM_USE_MODIFIERS=0 and gets 0 formats from
+#    hisi-dpu's 0-modifier IN_FORMATS blob; legacy KMS bypasses DrmPlane IN_FORMATS.
+# 2) hisi-dpu has no DRM cursor plane; under legacy KMS KWin still attempts
+#    drmModeSetCursor/MoveCursor causing cursor flicker/clipping. Force GLES SW
+#    cursor (matching KWin >= 6.4 AMS behavior on hisi-dpu).
 KWIN_DRM_NO_AMS=1
+KWIN_FORCE_SW_CURSOR=1
 CONF
     cat > /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf <<'CONF'
 [Service]
 Environment="KWIN_DRM_NO_AMS=1"
+Environment="KWIN_FORCE_SW_CURSOR=1"
 CONF
 else
     rm -f /etc/environment.d/91-kwin-hisi-drm-no-ams.conf \

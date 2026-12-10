@@ -96,10 +96,11 @@ for _kwin_lib in "${LIBDIR}"/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/a
         _krest="${_kv#*.}"
         _kmin="${_krest%%.*}"
         if [ "$_kmaj" -eq 6 ] 2>/dev/null && [ "$_kmin" -le 3 ] 2>/dev/null; then
-            if grep -qs 'KWIN_DRM_NO_AMS=1' /etc/environment.d/91-kwin-hisi-drm-no-ams.conf /etc/environment.d/90-kwin-hisi-drm.conf 2>/dev/null; then
-                pass "KWin ${_kv} <= 6.3 detected and KWIN_DRM_NO_AMS=1 is configured"
+            if grep -qs 'KWIN_DRM_NO_AMS=1' /etc/environment.d/91-kwin-hisi-drm-no-ams.conf /etc/environment.d/90-kwin-hisi-drm.conf 2>/dev/null && \
+               grep -qs 'KWIN_FORCE_SW_CURSOR=1' /etc/environment.d/91-kwin-hisi-drm-no-ams.conf /etc/environment.d/90-kwin-hisi-drm.conf 2>/dev/null; then
+                pass "KWin ${_kv} <= 6.3 detected with KWIN_DRM_NO_AMS=1 and KWIN_FORCE_SW_CURSOR=1"
             else
-                warn "KWin ${_kv} <= 6.3 detected without KWIN_DRM_NO_AMS=1 (hisi-dpu IN_FORMATS bug may cause black screen)"
+                warn "KWin ${_kv} <= 6.3 detected without KWIN_DRM_NO_AMS=1 + KWIN_FORCE_SW_CURSOR=1"
             fi
         fi
         break
