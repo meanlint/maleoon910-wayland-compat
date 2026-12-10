@@ -1144,6 +1144,12 @@ static void unpack_wl_args(struct wl_proxy *proxy, uint32_t opcode, va_list ap, 
     }
 }
 
+static uint32_t proxy_version(struct wl_proxy *proxy) {
+    if (!proxy) return 0;
+    uint32_t (*fn)(struct wl_proxy *) = wl_real("wl_proxy_get_version");
+    return fn ? fn(proxy) : 0;
+}
+
 /* ==================== Part 3: Unified guarded Wayland marshal core ==================== */
 enum marshal_kind {
     MARSHAL_ARRAY_NOFLAGS = 0,
@@ -1152,37 +1158,59 @@ enum marshal_kind {
     MARSHAL_ARRAY_CONSTRUCTOR_VERSIONED = 3,
 };
 
+static __thread int g_in_bridge_marshal = 0;
+
 static struct wl_proxy *invoke_real_marshal(enum marshal_kind kind,
                                             struct wl_proxy *proxy, uint32_t opcode,
                                             const struct wl_interface *interface,
                                             uint32_t version, uint32_t flags,
                                             union wl_argument *args) {
+    /* Modern libwayland-client implements wl_proxy_marshal_array* as PLT wrappers
+     * around wl_proxy_marshal_array_flags(). Calling real wl_proxy_marshal_array_flags
+     * directly plus incrementing g_in_bridge_marshal prevents any PLT re-entry
+     * back into our interposed hooks while holding xdg_lock. */
+    g_in_bridge_marshal++;
+    struct wl_proxy *ret = NULL;
+
+    struct wl_proxy *(*real_maf)(struct wl_proxy *, uint32_t, const struct wl_interface *,
+                                 uint32_t, uint32_t, union wl_argument *) =
+        wl_real("wl_proxy_marshal_array_flags");
+    if (real_maf) {
+        uint32_t ver = (kind == MARSHAL_ARRAY_FLAGS || kind == MARSHAL_ARRAY_CONSTRUCTOR_VERSIONED)
+                           ? version
+                           : proxy_version(proxy);
+        uint32_t fl = (kind == MARSHAL_ARRAY_FLAGS) ? flags : 0U;
+        const struct wl_interface *iface = (kind == MARSHAL_ARRAY_NOFLAGS) ? NULL : interface;
+        ret = real_maf(proxy, opcode, iface, ver, fl, args);
+        g_in_bridge_marshal--;
+        return ret;
+    }
+
     switch (kind) {
         case MARSHAL_ARRAY_NOFLAGS: {
             void (*fn)(struct wl_proxy *, uint32_t, union wl_argument *) = wl_real("wl_proxy_marshal_array");
             if (fn) fn(proxy, opcode, args);
-            return NULL;
+            break;
         }
-        case MARSHAL_ARRAY_FLAGS: {
-            struct wl_proxy *(*fn)(struct wl_proxy *, uint32_t, const struct wl_interface *,
-                                   uint32_t, uint32_t, union wl_argument *) =
-                wl_real("wl_proxy_marshal_array_flags");
-            return fn ? fn(proxy, opcode, interface, version, flags, args) : NULL;
-        }
+        case MARSHAL_ARRAY_FLAGS:
+            break;
         case MARSHAL_ARRAY_CONSTRUCTOR: {
             struct wl_proxy *(*fn)(struct wl_proxy *, uint32_t, union wl_argument *,
                                    const struct wl_interface *) =
                 wl_real("wl_proxy_marshal_array_constructor");
-            return fn ? fn(proxy, opcode, args, interface) : NULL;
+            if (fn) ret = fn(proxy, opcode, args, interface);
+            break;
         }
         case MARSHAL_ARRAY_CONSTRUCTOR_VERSIONED: {
             struct wl_proxy *(*fn)(struct wl_proxy *, uint32_t, union wl_argument *,
                                    const struct wl_interface *, uint32_t) =
                 wl_real("wl_proxy_marshal_array_constructor_versioned");
-            return fn ? fn(proxy, opcode, args, interface, version) : NULL;
+            if (fn) ret = fn(proxy, opcode, args, interface, version);
+            break;
         }
     }
-    return NULL;
+    g_in_bridge_marshal--;
+    return ret;
 }
 
 static struct wl_proxy *bridge_marshal_core(enum marshal_kind kind,
@@ -1191,6 +1219,11 @@ static struct wl_proxy *bridge_marshal_core(enum marshal_kind kind,
                                             uint32_t version, uint32_t flags,
                                             union wl_argument *args) {
     if (!proxy || is_proxy_destroyed(proxy)) return NULL;
+
+    /* Guard against any internal libwayland-client PLT re-entry on the same thread */
+    if (g_in_bridge_marshal > 0) {
+        return invoke_real_marshal(kind, proxy, opcode, interface, version, flags, args);
+    }
 
     if (is_fake_proxy(proxy)) {
         if (opcode == 0 && args && (kind == MARSHAL_ARRAY_CONSTRUCTOR ||
@@ -1272,14 +1305,12 @@ static struct wl_proxy *bridge_marshal_core(enum marshal_kind kind,
                 if (surf_table[sidx].pending_attach == SURF_ATTACH_NONNULL && surf_table[sidx].pending_buf) {
                     buf_mark_pending_release_locked(surf_table[sidx].pending_buf);
                 }
-                void (*real_ma)(struct wl_proxy *, uint32_t, union wl_argument *) = wl_real("wl_proxy_marshal_array");
-                if (real_ma) {
-                    union wl_argument null_attach[3];
-                    null_attach[0].o = NULL;
-                    null_attach[1].i = 0;
-                    null_attach[2].i = 0;
-                    real_ma(proxy, 1 /* wl_surface.attach */, null_attach);
-                }
+                union wl_argument null_attach[3];
+                null_attach[0].o = NULL;
+                null_attach[1].i = 0;
+                null_attach[2].i = 0;
+                (void)invoke_real_marshal(MARSHAL_ARRAY_NOFLAGS, proxy, 1 /* wl_surface.attach */,
+                                          NULL, 0, 0, null_attach);
                 if (debug_enabled()) {
                     fprintf(stderr, "[MALEOON-BRIDGE] Cleared stale buffer on unconfigured wl_surface#%u before commit\n", sid);
                 }

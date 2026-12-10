@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.5
+Version:        1.2.6
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -153,6 +153,9 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Thu Dec 10 2026 maleoon910-wayland-compat contributors - 1.2.6-1
+- Fix critical self-deadlock on Wayland clients (causing black screen with only mouse cursor at plasma-login): modern libwayland-client implements wl_proxy_marshal_array* as PLT wrappers around wl_proxy_marshal_array_flags(), so calling real wl_proxy_marshal_array while holding xdg_lock re-entered our interposed wl_proxy_marshal_array_flags() on the same thread. Dispatch directly to real wl_proxy_marshal_array_flags() and add a per-thread re-entrancy guard (g_in_bridge_marshal).
+
 * Thu Dec 10 2026 maleoon910-wayland-compat contributors - 1.2.5-1
 - Harden xdg_surface configure guard in libmaleoon_wl_bridge.so against real-world KDE Plasma popup/notification crashes (e.g. NetworkManager switch):
   - Key tracking tables by Wayland object identity (wl_display*, wl_proxy_get_id) instead of raw wl_proxy* pointers so Qt6 wl_proxy_create_wrapper() proxies are always matched.
