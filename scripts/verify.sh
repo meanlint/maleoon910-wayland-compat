@@ -28,7 +28,7 @@ detect_libdir() {
 
 LIBDIR="$(detect_libdir)"
 
-echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.7 GLVND + Native GBM + Flatpak GL) ==="
+echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.8 GLVND + Native GBM + Flatpak GL) ==="
 echo "Kernel: $(uname -r)  LIBDIR: ${LIBDIR}"
 
 # 1. Kernel & device nodes
@@ -87,6 +87,24 @@ if [ -f "$PK_DESKTOP" ]; then
         warn "org.kde.plasma.keyboard.desktop Exec='$PK_EXEC' is not bare 'plasma-keyboard' (PATH wrapper may be bypassed in user session)"
     fi
 fi
+
+# Check KWin <= 6.3 NO_AMS workaround presence
+for _kwin_lib in "${LIBDIR}"/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/aarch64-linux-gnu/libkwin.so.6.*; do
+    if [ -f "$_kwin_lib" ] && [ ! -L "$_kwin_lib" ]; then
+        _kv="${_kwin_lib##*libkwin.so.}"
+        _kmaj="${_kv%%.*}"
+        _krest="${_kv#*.}"
+        _kmin="${_krest%%.*}"
+        if [ "$_kmaj" -eq 6 ] 2>/dev/null && [ "$_kmin" -le 3 ] 2>/dev/null; then
+            if grep -qs 'KWIN_DRM_NO_AMS=1' /etc/environment.d/91-kwin-hisi-drm-no-ams.conf /etc/environment.d/90-kwin-hisi-drm.conf 2>/dev/null; then
+                pass "KWin ${_kv} <= 6.3 detected and KWIN_DRM_NO_AMS=1 is configured"
+            else
+                warn "KWin ${_kv} <= 6.3 detected without KWIN_DRM_NO_AMS=1 (hisi-dpu IN_FORMATS bug may cause black screen)"
+            fi
+        fi
+        break
+    fi
+done
 
 # 3. Session environment
 if [ "${XDG_SESSION_TYPE:-}" = "wayland" ]; then

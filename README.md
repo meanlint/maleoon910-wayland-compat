@@ -13,31 +13,31 @@
 
 ---
 
-## 工作原理（v1.2.0 原生插件 + Flatpak GL 扩展架构）
+## 工作原理（v1.2.8 原生插件 + Flatpak GL 扩展架构）
 
 华为 Maleoon 910 的原厂闭源用户态驱动（`libGFX_hisi.so.0.8.0` / `libhvgr.so`）最初面向旧版 Wayland/UKUI 环境构建。本项目彻底放弃了容易与 Mesa/GLX 冲突的 `LD_LIBRARY_PATH` 覆盖，改用 Linux 标准图形插件接口与标准 Flatpak GL 扩展无缝接入系统图形栈：
 
-1. **原生 GLVND EGL Vendor ICD（`src/maleoon_glvnd_egl.c` → `/usr/lib64/libEGL_maleoon910.so.0` + `/usr/share/glvnd/egl_vendor.d/10_maleoon910.json`）**
+1. **原生 GLVND EGL Vendor ICD（`src/maleoon_glvnd_egl.c` → `<libdir>/libEGL_maleoon910.so.0` + `/usr/share/glvnd/egl_vendor.d/10_maleoon910.json`）**
    - 直接接入系统 `libglvnd`（原生 `libEGL.so.1`、`libGLESv2.so.2`、`libGL.so.1`、`libGLdispatch.so.0`），优先级排在 `50_mesa.json` 之前。
-   - 仅接管 **Wayland (`EGL_PLATFORM_WAYLAND_KHR`)** 与 **Maleoon GBM (`EGL_PLATFORM_GBM_KHR`)** 平台，对 **X11 / XCB / Surfaceless / 非 Maleoon 设备** 显式返回 `EGL_NO_DISPLAY`，自动无缝回落至系统 Mesa（`50_mesa.json` / `libGLX_mesa.so.0` OpenGL 4.6）。
-   - 在线透明适配系统原生 `/usr/lib64/libwayland-egl.so.1`（ABI v3 `wl_egl_window`）与下文 `hisi-dpu_gbm.so` 的 GBM 句柄，无需替换 `libwayland-egl.so.1`。
-   - 补全 EGL 1.5 入口、`EGL_EXT_device_query` / `EGL_EXT_device_enumeration`（上报 `/dev/dri/card0` 与 `/dev/dri/renderD128`）、GLES2 扩展与 `#version 300 es` `texture2D` 兼容注入、`GL_VERSION` 点分驱动版本后缀 `(Maleoon 0.8.0)`，以及 aarch64 下 `glGetGraphicsResetStatus{ARB,EXT,KHR}` 别名（修复 Qt6 `QRhiGles2` 误报 `Context is lost`）。
+   - 仅接管 **Wayland (`EGL_PLATFORM_WAYLAND_KHR`)** 与 **Maleoon GBM (`EGL_PLATFORM_GBM_KHR`)** 平台，对 **X11 / XCB / Surfaceless / 非 Maleoon 设备** 以及 **X Server 进程（`X` / `Xorg` / `Xwayland` 等）** 显式返回 `EGL_NO_DISPLAY`，自动无缝回落至系统 Mesa（`50_mesa.json` / `libGLX_mesa.so.0` OpenGL 4.6），防止上游 Xorg `modesetting` + `glamor` 因缺少华为私有补丁而崩溃（修复 Debian/Ubuntu/Arch 等默认 X11 版 SDDM/LightDM/GDM 无法启动图形界面问题）。
+   - 在线透明适配系统原生 `libwayland-egl.so.1`（ABI v3 `wl_egl_window`）与下文 `hisi-dpu_gbm.so` 的 GBM 句柄，无需替换 `libwayland-egl.so.1`。
+   - 补全 EGL 1.5 入口、`EGL_EXT_device_query` / `EGL_EXT_device_enumeration`（上报 `/dev/dri/card0` 与 `/dev/dri/renderD128`）、修复 `libGFX_hisi` 的 `eglQueryDmaBufFormatsEXT` / `eglQueryDmaBufModifiersEXT` 缺陷（回写 `*num_modifiers` 并为 RGB/RGBA 格式补齐 `DRM_FORMAT_MOD_LINEAR` `0x0`）、GLES2 扩展与 `#version 300 es` `texture2D` 兼容注入、`GL_VERSION` 点分驱动版本后缀 `(Maleoon 0.8.0)`，以及 aarch64 下 `glGetGraphicsResetStatus{ARB,EXT,KHR}` 别名（修复 Qt6 `QRhiGles2` 误报 `Context is lost`）。
    - 严格拒绝桌面 OpenGL profile（`EGL_CONTEXT_OPENGL_PROFILE_MASK = 0x30FD`）与非 `EGL_OPENGL_ES_API` 上下文请求。
-2. **原生 Mesa GBM 后端插件（`src/maleoon_gbm_backend.c` → `/usr/lib64/gbm/hisi-dpu_gbm.so`）**
+2. **原生 Mesa GBM 后端插件（`src/maleoon_gbm_backend.c` → `<libdir>/gbm/hisi-dpu_gbm.so`）**
    - 实现标准版本化 Mesa GBM Backend ABI v1（`gbmint_get_backend`，与 NVIDIA `nvidia-drm_gbm.so` 相同机制）。
-   - 当任意进程（`kwin_wayland`、`Plasma Login`、`QtWebEngine` / Chromium / Electron、`xdg-desktop-portal`）通过系统原生 `/usr/lib64/libgbm.so.1` 打开内核驱动名为 `hisi-dpu` 的 DRM 节点时，系统 `libgbm.so.1` 自动加载 `hisi-dpu_gbm.so`。
+   - 当任意非 X Server 进程（`kwin_wayland`、`Plasma Login`、`QtWebEngine` / Chromium / Electron、`xdg-desktop-portal`）通过系统原生 `libgbm.so.1` 打开内核驱动名为 `hisi-dpu` 的 DRM 节点时，系统 `libgbm.so.1` 自动加载 `hisi-dpu_gbm.so`；对 X Server 进程（`Xorg` / `Xwayland` 等）主动返回 `NULL` 交回 Mesa。
    - 补齐 `DRM_FORMAT_MOD_INVALID` 回退、HEBC 2-plane 平面数查询、`drmPrimeHandleToFD` 回退、`gbm_surface` 前缓冲 `user_data` 跨帧持久化（兼容 KWin `DrmFramebuffer` 缓存），以及 `gbm_bo_import(GBM_BO_IMPORT_FD_MODIFIER)` 对线性 `modifier == 0` 缓冲自动回退 `GBM_BO_IMPORT_FD`（绕过 `libGFX_hisi` 拒绝 `modifier is 0` 导致 Chromium / Electron Ozone Wayland 应用黑屏无画面的缺陷）。
    - 彻底消除 QtWebEngine / Chromium `NativePixmap` 分配失败崩溃，**不再需要 `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu-compositing`**。
-3. **私有 Wayland 缓冲协议零拷贝桥接（`src/maleoon_wl_bridge.c` → `/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so`）**
+3. **私有 Wayland 缓冲协议零拷贝桥接（`src/maleoon_wl_bridge.c` → `<libdir>/maleoon910-gles/libmaleoon_wl_bridge.so`）**
    - 因现代合成器（KWin 6）移除了旧版 `wl_drm`，客户端仍需通过 `LD_PRELOAD` 加载该桥接库，将 `libGFX_hisi` 发出的私有 `maleoon_buffer_sharing` (v5) 协议实时翻译为标准 `zwp_linux_dmabuf_v1`（含华为 HEBC 32×4 双平面 modifier `0x0900000000000002` 布局还原），实现客户端到合成器零拷贝提交。
    - 重定向 `drmOpen(NULL, "dpu_drm")` 至 `/dev/dri/renderD128` 绕过非 root `DRM_MASTER` 认证限制；兼容 `dlopen(..., RTLD_LOCAL)` 加载 Wayland 的插件程序（如 `fcitx5`）。
    - 内置 `wl_proxy` 延迟销毁引用计数、LIFO `atexit()` 退出期保护（根除 `libGFX_hisi` 析构函数在 `wl_display_disconnect()` 之后触发 UAF 段错误，使原生 Firefox `gfxtest` 正常返回 0 并开箱启用硬件 WebRender + WebGL 1/2），以及 **`xdg_surface` 全周期 `ack_configure` 守卫**（按 `(wl_display, wl_proxy_get_id)` 追踪以兼容 Qt 6 `wl_proxy_create_wrapper`，覆盖全部 8 个 `wl_proxy_marshal*` 入口，仅在 `ack_configure` 置位并兼容 `attach(NULL)+commit` 解映射复位与残留缓冲清理，在原自定义队列或默认队列上安全回收被拦截的 `wl_buffer`，根除 `plasmashell` 弹窗/通知切换触发 `xdg_surface: error 3: attached a buffer before configure event` 闪退）。
 4. **类 NVIDIA 标准 Flatpak GL 扩展（`scripts/sync-flatpak-gl.sh` → `runtime/org.freedesktop.Platform.GL.host/aarch64/1.4`）**
    - 利用上游 Flatpak 内置的 `active-gl-driver = ["default", "host"]` 自动发现机制，本地就地打包并安装标准扩展 `org.freedesktop.Platform.GL.host//1.4`，**无需设置 `FLATPAK_GL_DRIVERS`**，所有 Freedesktop / GNOME / KDE Runtime 自动合并 `glvnd/egl_vendor.d`、`lib/gbm` 与 `vulkan/icd.d`。
    - `libEGL_maleoon910.so.0` 与 `hisi-dpu_gbm.so` 内置宿主机绝对路径 → `$ORIGIN` / `$ORIGIN/..` soname 双模式 `dlopen` 回退，同一份插件二进制同时服务宿主机与 Flatpak 沙箱。
-   - RPM `%posttrans`、`%filetriggerin -- /usr/bin/flatpak` 与 systemd 开机服务（`maleoon910-flatpak-gl.service`，每次开机轻量核对 6 个核心库指纹并在驱动变更时自动刷新）共同维护扩展生命周期；默认开启系统级 `flatpak override --system`（`--device=all` 与沙箱内 `libmaleoon_wl_bridge.so`）以便桌面应用开箱即用，也支持 `--no-global-override` / `--app <app-id>` 按应用精准注入（注：全局模式下极少数不挂载 GL 扩展的纯 CLI Flatpak Runtime 会由 `ld.so` 打印一条无害的预加载告警）。
+   - RPM `%posttrans` / `%filetriggerin`、DEB `postinst` / `triggers` 与 systemd 开机服务（`maleoon910-flatpak-gl.service`，每次开机轻量核对 6 个核心库指纹并在驱动变更时自动刷新）共同维护扩展生命周期；默认开启系统级 `flatpak override --system`（`--device=all` 与沙箱内 `libmaleoon_wl_bridge.so`）以便桌面应用开箱即用，也支持 `--no-global-override` / `--app <app-id>` 按应用精准注入（注：全局模式下极少数不挂载 GL 扩展的纯 CLI Flatpak Runtime 会由 `ld.so` 打印一条无害的预加载告警）。
 5. **KWin / `hisi-dpu` / 虚拟键盘 / Xwayland 最小化配置（`config/`）**
-   - **`KWIN_DRM_USE_MODIFIERS=0`**：解决 `hisi-dpu` 内核驱动声明 `ADDFB2_MODIFIERS` 但平面 `IN_FORMATS` 列表为空导致的 KWin 6 黑屏问题。
+   - **`KWIN_DRM_USE_MODIFIERS=0`（以及 KWin ≤ 6.3 自动启用 `KWIN_DRM_NO_AMS=1`）**：解决 `hisi-dpu` 内核驱动声明 `ADDFB2_MODIFIERS=1` 但平面 `IN_FORMATS` blob 仅含 0 个 modifier 导致的 KWin 6 黑屏问题（KWin ≥ 6.4 保持 Atomic Mode Setting；KWin ≤ 6.3 如 Debian 13 Plasma 6.3.6 由安装脚本 / DEB 自动写入 `91-kwin-hisi-drm-no-ams.conf` 切换传统 KMS 绕过 `DrmPlane::init()` 空格式表缺陷）。
    - **`KWIN_COMPOSE=O2ES` 与 `KWIN_DISABLE_VULKAN=1`**：强制 KWin 合成器使用 Maleoon 910 GLES 3.2，防止抢占 `/dev/dri/card0`（不影响客户端应用正常使用 Vulkan 1.2）。
    - **`XWAYLAND_NO_GLAMOR=1`**：上游发行版 `Xwayland` 缺少华为/麒麟原厂 `glamor_get_soc_type` 补丁，使用 `wl_shm` 提交可彻底避免 24-bit `XR24` X11 窗口（如蓝信等）花屏，同时 X11 3D/GLX/EGL 应用通过 GLVND 自动走 Mesa `llvmpipe`（OpenGL 4.6）。
    - **完整保留 `kwin_wayland` 的 `cap_sys_nice+ep` 并兼容 `plasma-keyboard`**：因不再使用 `LD_LIBRARY_PATH`，无需剥离系统二进制文件能力位；通过在登录与用户会话 KWin drop-in 中前置 `PATH=/usr/libexec/maleoon910-bin:...`（不覆写上游 `ExecStart=`），解决 `AT_SECURE=1` 剥离 `LD_PRELOAD` 导致 `plasma-keyboard` 崩溃的问题。
@@ -58,8 +58,10 @@
 ### 2. 内核与发行版兼容性
 
 - **内核要求**：**必须**运行包含华为 `hvgr`（`/dev/hvgr0`）与 `hisi-dpu`（`/dev/dri/card0`、`/dev/dri/renderD128`）驱动的原厂内核（实测基线：`5.10.97-33-9000c`）。
-- **已实测系统**：**Fedora 45 (`aarch64`, `/usr/lib64` 布局) + KDE Plasma 6.8 (Wayland) + Mesa 26.2 + libglvnd 1.7**。
-- **其他 aarch64 发行版（未实机验证）**：需满足 `libglvnd` + **Mesa ≥ 21.2**（外部 GBM 后端插件接口）。`Makefile`、`install.sh` 及全部运行时脚本已将 `LIBDIR` 参数化（自动探测 `/usr/lib/aarch64-linux-gnu` 与 `/usr/lib64`，也支持 `LIBDIR=...` / `--libdir` 手动指定），但 Debian / Ubuntu / Arch Linux ARM 等尚未做端到端实机验证。
+- **已实测系统**：
+  - **Fedora 45 (`aarch64`, `/usr/lib64`)**：KDE Plasma 6.8 (Wayland) + Plasma Login Manager + Mesa 26.2 + libglvnd 1.7（完整实机通过）
+  - **Debian 13 (`trixie`, `arm64`, `/usr/lib/aarch64-linux-gnu`)**：SDDM (X11) + KDE Plasma 6.3.6 (Wayland) + Mesa 25.0.7 + libglvnd 1.7（完整实机通过）
+- **其他 aarch64 发行版（Ubuntu / Arch Linux ARM / openSUSE 等）**：需满足 `libglvnd` + **Mesa ≥ 21.2**（外部 GBM 后端插件接口）。`Makefile`、`install.sh` 及全部运行时脚本已将 `LIBDIR` 参数化（自动探测 `/usr/lib/aarch64-linux-gnu` 与 `/usr/lib64`，也支持 `LIBDIR=...` / `--libdir` 手动指定），并自动适配 Xorg 登录管理器与 KWin ≤ 6.3。
 
 ### 3. 图形栈与应用支持现状
 
@@ -106,19 +108,27 @@ sudo umount /mnt/kylin
 
 ### 步骤 2：编译并安装
 
-**方式一：直接编译安装（适用于任意 aarch64 发行版）**
-```bash
-make
-sudo ./scripts/install.sh
-```
-> 若从原厂系统跨分区安装到挂载在 `/mnt` 的目标发行版，可执行 `sudo ./scripts/install.sh --target /mnt`。
-
-**方式二：在 Fedora 上打成本地个人 RPM 安装（推荐）**
+**方式一（Fedora 推荐）：本地构建个人 RPM 安装**
 ```bash
 sudo dnf install rpm-build gcc make
 ./scripts/build-rpm.sh
 sudo dnf install --nogpgcheck ./dist/maleoon910-wayland-compat-*.aarch64.rpm
 ```
+
+**方式二（Debian / Ubuntu 推荐）：本地构建个人 DEB 安装**
+```bash
+sudo apt update && sudo apt install build-essential dpkg
+./scripts/build-deb.sh
+sudo apt install ./dist/maleoon910-wayland-compat_*_arm64.deb
+```
+> DEB 包内置 `dpkg` Flatpak 触发器与 KWin 版本自动探测（Debian 13 等 KWin ≤ 6.3 环境自动启用 `KWIN_DRM_NO_AMS=1`），并可随时通过 `sudo apt remove maleoon910-wayland-compat` 安全卸载。
+
+**方式三（通用脚本）：直接编译安装（适用于 Arch Linux ARM 等任意 aarch64 发行版）**
+```bash
+make
+sudo ./scripts/install.sh
+```
+> 若从原厂系统跨分区安装到挂载在 `/mnt` 的目标发行版，可执行 `sudo ./scripts/install.sh --target /mnt`。
 
 ### 步骤 3：验证硬件加速
 
@@ -157,8 +167,9 @@ vulkaninfo --summary
   ```
 - **仅临时关闭客户端协议桥接（保留 KWin 硬合成）**：`sudo rm -f /etc/xdg/plasma-workspace/env/90-maleoon910.sh`
 - **完整卸载**：
-  - RPM 安装：`sudo dnf remove maleoon910-wayland-compat`
-  - 脚本安装：`sudo ./scripts/uninstall.sh`
+  - Fedora (RPM)：`sudo dnf remove maleoon910-wayland-compat`
+  - Debian / Ubuntu (DEB)：`sudo apt remove maleoon910-wayland-compat`（默认保留防黑屏 `KWIN_DRM_NO_AMS=1` 配置；如需彻底清除所有配置，请执行 `sudo apt purge maleoon910-wayland-compat`）
+  - 脚本安装：`sudo ./scripts/uninstall.sh`（追加 `--purge` 可同时移除 `KWIN_DRM_USE_MODIFIERS=0` 与 `KWIN_DRM_NO_AMS=1`）
 
 ## License
 

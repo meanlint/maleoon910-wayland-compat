@@ -85,8 +85,8 @@ fi
 echo "[2/5] 安装闭源驱动与固件到隔离目录 ${TARGET}${LIBDIR}/maleoon910/ ..."
 if [ -d "$BLOBS_DIR/usr/lib64/maleoon910" ]; then
     mkdir -p "${TARGET}${LIBDIR}/maleoon910" "${TARGET}/vendor/firmware"
-    cp -a "$BLOBS_DIR/usr/lib64/maleoon910/." "${TARGET}${LIBDIR}/maleoon910/"
-    cp -a "$BLOBS_DIR/vendor/firmware/jmcp_riscv_cf.bin" "${TARGET}/vendor/firmware/"
+    cp -a --no-preserve=ownership "$BLOBS_DIR/usr/lib64/maleoon910/." "${TARGET}${LIBDIR}/maleoon910/"
+    cp -a --no-preserve=ownership "$BLOBS_DIR/vendor/firmware/jmcp_riscv_cf.bin" "${TARGET}/vendor/firmware/"
 fi
 
 echo "[3/5] 安装原生 GLVND Vendor ICD、Mesa GBM 后端插件与 Wayland 桥接库..."
@@ -102,12 +102,13 @@ rm -f "${TARGET}${LIBDIR}/maleoon910-gles/libEGL.so.1" \
       "${TARGET}${LIBDIR}/maleoon910-gles/libwayland-egl.so.1"
 install -Dm755 "$REPO_DIR/build/libmaleoon_wl_shim.so" "${TARGET}${LIBDIR}/maleoon910-gles/libmaleoon_wl_shim.so"
 install -Dm755 "$REPO_DIR/build/libmaleoon_wl_bridge.so" "${TARGET}${LIBDIR}/maleoon910-gles/libmaleoon_wl_bridge.so"
-cp -a "$REPO_DIR/src/"*.c "$REPO_DIR/src/"*.h "$REPO_DIR/Makefile" "${TARGET}${LIBDIR}/maleoon910-gles/src/"
+cp -a --no-preserve=ownership "$REPO_DIR/src/"*.c "$REPO_DIR/src/"*.h "$REPO_DIR/Makefile" "${TARGET}${LIBDIR}/maleoon910-gles/src/"
 
 echo "[4/5] 安装 Vulkan ICD、udev 规则、Flatpak GL 同步工具与 KDE Plasma Wayland 配置..."
 mkdir -p "${TARGET}/etc" "${TARGET}/var/lib/maleoon910-wayland-compat"
 for d in environment.d ld.so.conf.d profile.d systemd udev vulkan xdg; do
-    cp -a "$REPO_DIR/config/$d" "${TARGET}/etc/"
+    mkdir -p "${TARGET}/etc/$d"
+    cp -a --no-preserve=ownership "$REPO_DIR/config/$d/." "${TARGET}/etc/$d/"
 done
 if [ "$LIBDIR" != "/usr/lib64" ]; then
     for cfg in \
@@ -119,6 +120,42 @@ if [ "$LIBDIR" != "/usr/lib64" ]; then
     done
 fi
 chmod 755 "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh"
+
+# Auto-enable KWIN_DRM_NO_AMS=1 on KWin <= 6.3 (e.g. Debian 13 Plasma 6.3.6),
+# where DrmPlane::init() ignores KWIN_DRM_USE_MODIFIERS=0 and parses Kirin 9000C's
+# 0-modifier IN_FORMATS blob into an empty format map.
+KWIN_NEEDS_NO_AMS=0
+for _kwin_lib in \
+    "${TARGET}/usr/lib/aarch64-linux-gnu"/libkwin.so.6.* \
+    "${TARGET}/usr/lib64"/libkwin.so.6.* \
+    "${TARGET}/usr/lib"/libkwin.so.6.*; do
+    if [ -f "$_kwin_lib" ] && [ ! -L "$_kwin_lib" ]; then
+        _kwin_ver="${_kwin_lib##*libkwin.so.}"
+        _kwin_maj="${_kwin_ver%%.*}"
+        _kwin_rest="${_kwin_ver#*.}"
+        _kwin_min="${_kwin_rest%%.*}"
+        if [ "$_kwin_maj" -eq 6 ] 2>/dev/null && [ "$_kwin_min" -le 3 ] 2>/dev/null; then
+            KWIN_NEEDS_NO_AMS=1
+        fi
+        break
+    fi
+done
+if [ "$KWIN_NEEDS_NO_AMS" -eq 1 ]; then
+    echo "      检测到 KWin <= 6.3，自动启用 KWIN_DRM_NO_AMS=1 绕过 hisi-dpu 零 modifier IN_FORMATS 缺陷..."
+    cat > "${TARGET}/etc/environment.d/91-kwin-hisi-drm-no-ams.conf" <<'CONF'
+# Auto-generated for KWin <= 6.3 on Kirin 9000C (hisi-dpu):
+# DrmPlane::init() ignores KWIN_DRM_USE_MODIFIERS=0 and gets 0 formats from
+# hisi-dpu's 0-modifier IN_FORMATS blob; legacy KMS bypasses DrmPlane IN_FORMATS.
+KWIN_DRM_NO_AMS=1
+CONF
+    cat > "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf" <<'CONF'
+[Service]
+Environment="KWIN_DRM_NO_AMS=1"
+CONF
+else
+    rm -f "${TARGET}/etc/environment.d/91-kwin-hisi-drm-no-ams.conf" \
+          "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf"
+fi
 install -Dm755 "$REPO_DIR/scripts/verify.sh" "${TARGET}/usr/bin/maleoon910-verify"
 install -Dm755 "$REPO_DIR/scripts/sync-flatpak-gl.sh" "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl"
 rm -f "${TARGET}/usr/libexec/maleoon910-plasma-keyboard"
@@ -153,6 +190,6 @@ else
 fi
 
 echo ""
-echo "安装完成（v1.2.7 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
+echo "安装完成（v1.2.8 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
 echo "重新登录或重启进入 KDE Plasma (Wayland) 即可生效。"
 echo "验证命令: maleoon910-verify"

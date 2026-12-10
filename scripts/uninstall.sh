@@ -53,6 +53,7 @@ rm -f \
     "${TARGET}/etc/xdg/plasma-workspace/env/90-maleoon910.sh" \
     "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh" \
     "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/10-maleoon910.conf" \
+    "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf" \
     "${TARGET}/etc/systemd/user/plasma-login-kwin_wayland.service.d/10-maleoon910.conf" \
     "${TARGET}/etc/systemd/user/plasma-login.service.d/10-maleoon910.conf" \
     "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf" \
@@ -63,9 +64,10 @@ rm -f \
 if [ "$PURGE" -eq 1 ]; then
     rm -f \
         "${TARGET}/etc/environment.d/90-kwin-hisi-drm.conf" \
+        "${TARGET}/etc/environment.d/91-kwin-hisi-drm-no-ams.conf" \
         "${TARGET}/etc/profile.d/kwin-hisi-drm.sh"
 else
-    echo "提示: 已保留 KWIN_DRM_USE_MODIFIERS=0 (/etc/environment.d/90-kwin-hisi-drm.conf 与 /etc/profile.d/kwin-hisi-drm.sh)，"
+    echo "提示: 已保留 KWIN_DRM_USE_MODIFIERS=0（及 KWin <= 6.3 下的 KWIN_DRM_NO_AMS=1）配置，"
     echo "      避免麒麟 9000C 原厂 hisi-dpu 内核退回开源 Mesa 后 KWin 6 Wayland 黑屏（如需彻底删除请追加 --purge）。"
 fi
 rmdir \

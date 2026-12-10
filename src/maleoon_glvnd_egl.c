@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "maleoon_gbm_abi.h"
+#include "maleoon_proc.h"
 
 #ifndef MALEOON_DIR
 #define MALEOON_DIR "/usr/lib64/maleoon910"
@@ -471,7 +472,7 @@ static int is_wl_display_ptr(void *p) {
 }
 
 static EGLenum m_findNativeDisplayPlatform(void *native_display) {
-    if (!native_display) return EGL_NONE;
+    if (!native_display || maleoon_is_xserver_process()) return EGL_NONE;
     if (is_wl_display_ptr(native_display)) return EGL_PLATFORM_WAYLAND_KHR;
     int foreign = 0;
     if (is_gbm_device_ptr(native_display) && unwrap_maleoon_gbm_device(native_display, &foreign) && !foreign) {
@@ -481,6 +482,13 @@ static EGLenum m_findNativeDisplayPlatform(void *native_display) {
 }
 
 static EGLDisplay m_getPlatformDisplay(EGLenum platform, void *nativeDisplay, const EGLAttrib *attrib_list) {
+    if (maleoon_is_xserver_process()) {
+        if (dbg()) {
+            fprintf(stderr, "[GLVND-MALEOON] Skipping X server process (%s); deferring to Mesa\n",
+                    program_invocation_short_name ? program_invocation_short_name : "?");
+        }
+        return EGL_NO_DISPLAY;
+    }
     if (access("/dev/hvgr0", R_OK | W_OK) != 0) {
         return EGL_NO_DISPLAY;
     }
@@ -490,13 +498,16 @@ static EGLDisplay m_getPlatformDisplay(EGLenum platform, void *nativeDisplay, co
     }
     if (platform == EGL_PLATFORM_DEVICE_EXT) {
         if (nativeDisplay != &maleoon_device_obj) return EGL_NO_DISPLAY;
-        platform = EGL_NONE;
+        platform = EGL_PLATFORM_GBM_KHR;
         nativeDisplay = NULL;
     }
     if (platform == EGL_NONE) {
         const char *qpa = getenv("QT_QPA_PLATFORM");
         if (qpa && strncmp(qpa, "xcb", 3) == 0) return EGL_NO_DISPLAY;
         if (!nativeDisplay && !getenv("WAYLAND_DISPLAY")) return EGL_NO_DISPLAY;
+        if (nativeDisplay && !is_wl_display_ptr(nativeDisplay) && !is_gbm_device_ptr(nativeDisplay)) {
+            return EGL_NO_DISPLAY;
+        }
     }
     if (!hisi()) return EGL_NO_DISPLAY;
 
@@ -730,6 +741,91 @@ static EGLBoolean m_eglGetSyncAttrib(EGLDisplay dpy, EGLSync sync, EGLint attrib
     return EGL_FALSE;
 }
 
+static EGLBoolean m_eglQueryDmaBufFormatsEXT(EGLDisplay dpy, EGLint max_formats,
+                                             EGLint *formats, EGLint *num_formats) {
+    if (!num_formats) return EGL_FALSE;
+    __eglMustCastToProperFunctionPointerType (*real_gpa)(const char *) = REAL(eglGetProcAddress);
+    EGLBoolean (*real_fn)(EGLDisplay, EGLint, EGLint *, EGLint *) =
+        real_gpa ? (EGLBoolean (*)(EGLDisplay, EGLint, EGLint *, EGLint *))
+                   real_gpa("eglQueryDmaBufFormatsEXT") : NULL;
+    if (!real_fn) return EGL_FALSE;
+
+    EGLint total = 0;
+    if (!real_fn(dpy, 0, NULL, &total) || total < 0) return EGL_FALSE;
+    if (max_formats <= 0 || !formats) {
+        *num_formats = total;
+        return EGL_TRUE;
+    }
+
+    EGLint cap = (max_formats < total) ? max_formats : total;
+    /* libGFX_hisi quirk: if *num_formats is 0 on entry, it can leave it 0 */
+    EGLint out_n = cap;
+    if (!real_fn(dpy, cap, formats, &out_n)) return EGL_FALSE;
+    *num_formats = (out_n > 0 && out_n <= cap) ? out_n : cap;
+    return EGL_TRUE;
+}
+
+static EGLBoolean m_eglQueryDmaBufModifiersEXT(EGLDisplay dpy, EGLint format, EGLint max_modifiers,
+                                               EGLuint64KHR *modifiers, EGLBoolean *external_only,
+                                               EGLint *num_modifiers) {
+    if (!num_modifiers) return EGL_FALSE;
+    __eglMustCastToProperFunctionPointerType (*real_gpa)(const char *) = REAL(eglGetProcAddress);
+    EGLBoolean (*real_fn)(EGLDisplay, EGLint, EGLint, EGLuint64KHR *, EGLBoolean *, EGLint *) =
+        real_gpa ? (EGLBoolean (*)(EGLDisplay, EGLint, EGLint, EGLuint64KHR *, EGLBoolean *, EGLint *))
+                   real_gpa("eglQueryDmaBufModifiersEXT") : NULL;
+    if (!real_fn) return EGL_FALSE;
+
+    EGLint raw_n = 0;
+    if (!real_fn(dpy, format, 0, NULL, NULL, &raw_n) || raw_n < 0) return EGL_FALSE;
+
+    EGLuint64KHR list[32];
+    EGLBoolean ext_list[32];
+    EGLint count = 0;
+
+    if (raw_n > 0) {
+        EGLint fetch = (raw_n < 31) ? raw_n : 31;
+        EGLint tmp_n = fetch;
+        memset(list, 0, sizeof(list));
+        memset(ext_list, 0, sizeof(ext_list));
+        if (!real_fn(dpy, format, fetch, list, ext_list, &tmp_n)) return EGL_FALSE;
+        /* libGFX_hisi never writes *num_modifiers when modifiers != NULL */
+        count = fetch;
+    }
+
+    /*
+     * libGFX_hisi omits DRM_FORMAT_MOD_LINEAR (0x0) from RGB/RGBA formats
+     * (reporting only Huawei HEBC 0x0900000000000002), even though its
+     * eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT) imports linear buffers cleanly.
+     * KWin <= 6.4 (e.g. Debian 13 Plasma 6.3.6) requires DRM_FORMAT_MOD_LINEAR
+     * in EglDisplay::queryImportFormats() when KWIN_DRM_USE_MODIFIERS=0;
+     * prepend linear (0x0) so linear scanout buffers negotiate properly.
+     */
+    int has_linear = 0;
+    for (EGLint i = 0; i < count; i++) {
+        if (list[i] == 0ULL) { has_linear = 1; break; }
+    }
+    if (count > 0 && !has_linear && count < 32) {
+        memmove(&list[1], &list[0], (size_t)count * sizeof(list[0]));
+        memmove(&ext_list[1], &ext_list[0], (size_t)count * sizeof(ext_list[0]));
+        list[0] = 0ULL;
+        ext_list[0] = EGL_FALSE;
+        count++;
+    }
+
+    if (max_modifiers <= 0 || !modifiers) {
+        *num_modifiers = count;
+        return EGL_TRUE;
+    }
+
+    EGLint out_n = (max_modifiers < count) ? max_modifiers : count;
+    for (EGLint i = 0; i < out_n; i++) {
+        modifiers[i] = list[i];
+        if (external_only) external_only[i] = ext_list[i];
+    }
+    *num_modifiers = out_n;
+    return EGL_TRUE;
+}
+
 /* EGL_EXT_device_query / EGL_EXT_device_enumeration / EGL_EXT_device_drm */
 static EGLBoolean m_eglQueryDisplayAttribEXT(EGLDisplay dpy, EGLint attribute, EGLAttrib *value) {
     if (!dpy || !value) return EGL_FALSE;
@@ -745,7 +841,7 @@ static EGLBoolean m_eglQueryDisplayAttribEXT(EGLDisplay dpy, EGLint attribute, E
 
 static EGLBoolean m_eglQueryDevicesEXT(EGLint max_devices, EGLDeviceEXT *devices, EGLint *num_devices) {
     if (!num_devices) return EGL_FALSE;
-    if (access("/dev/hvgr0", R_OK | W_OK) != 0) {
+    if (maleoon_is_xserver_process() || access("/dev/hvgr0", R_OK | W_OK) != 0) {
         *num_devices = 0;
         return EGL_TRUE;
     }
@@ -948,6 +1044,8 @@ static void *m_getProcAddress(const char *procName) {
     if (strcmp(procName, "eglClientWaitSync") == 0) return (void *)m_eglClientWaitSync;
     if (strcmp(procName, "eglWaitSync") == 0) return (void *)m_eglWaitSync;
     if (strcmp(procName, "eglGetSyncAttrib") == 0) return (void *)m_eglGetSyncAttrib;
+    if (strcmp(procName, "eglQueryDmaBufFormatsEXT") == 0) return (void *)m_eglQueryDmaBufFormatsEXT;
+    if (strcmp(procName, "eglQueryDmaBufModifiersEXT") == 0) return (void *)m_eglQueryDmaBufModifiersEXT;
     if (strcmp(procName, "eglQueryDisplayAttribEXT") == 0) return (void *)m_eglQueryDisplayAttribEXT;
     if (strcmp(procName, "eglQueryDeviceStringEXT") == 0) return (void *)m_eglQueryDeviceStringEXT;
     if (strcmp(procName, "eglQueryDeviceAttribEXT") == 0) return (void *)m_eglQueryDeviceAttribEXT;

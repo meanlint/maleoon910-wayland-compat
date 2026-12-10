@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.7
+Version:        1.2.8
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -54,8 +54,8 @@ mkdir -p %{buildroot}/usr/lib64/maleoon910 \
          %{buildroot}/vendor/firmware \
          %{buildroot}/etc
 
-cp -a blobs/usr/lib64/maleoon910/. %{buildroot}/usr/lib64/maleoon910/
-cp -a blobs/vendor/firmware/jmcp_riscv_cf.bin %{buildroot}/vendor/firmware/
+cp -a --no-preserve=ownership blobs/usr/lib64/maleoon910/. %{buildroot}/usr/lib64/maleoon910/
+cp -a --no-preserve=ownership blobs/vendor/firmware/jmcp_riscv_cf.bin %{buildroot}/vendor/firmware/
 
 install -Dm755 build/libEGL_maleoon910.so.0 %{buildroot}/usr/lib64/libEGL_maleoon910.so.0
 install -Dm755 build/hisi-dpu_gbm.so %{buildroot}/usr/lib64/gbm/hisi-dpu_gbm.so
@@ -63,10 +63,11 @@ install -Dm644 config/glvnd/egl_vendor.d/10_maleoon910.json %{buildroot}/usr/sha
 
 install -Dm755 build/libmaleoon_wl_shim.so %{buildroot}/usr/lib64/maleoon910-gles/libmaleoon_wl_shim.so
 install -Dm755 build/libmaleoon_wl_bridge.so %{buildroot}/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so
-cp -a src/*.c src/*.h Makefile %{buildroot}/usr/lib64/maleoon910-gles/src/
+cp -a --no-preserve=ownership src/*.c src/*.h Makefile %{buildroot}/usr/lib64/maleoon910-gles/src/
 
 for d in environment.d ld.so.conf.d profile.d systemd udev vulkan xdg; do
-    cp -a "config/$d" %{buildroot}/etc/
+    mkdir -p "%{buildroot}/etc/$d"
+    cp -a --no-preserve=ownership "config/$d/." "%{buildroot}/etc/$d/"
 done
 chmod 755 %{buildroot}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh
 
@@ -153,6 +154,15 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Thu Dec 10 2026 maleoon910-wayland-compat contributors - 1.2.8-1
+- Real-hardware verified Debian 13 (Trixie, aarch64) + KDE Plasma 6.3.6 Wayland support:
+  - Defer X server processes (X, Xorg, Xorg.bin, Xwayland, Xephyr, Xvfb, Xnest) back to Mesa in hisi-dpu_gbm.so and libEGL_maleoon910.so.0 (overridable via MALEOON_ALLOW_XSERVER=1) so upstream Xorg glamor cleanly rejects llvmpipe and falls back to ShadowFB instead of aborting with "modeset(0): Failed to create pixmap / failed to create screen resources" (fixing SDDM/LightDM/GDM on X11 and Xwayland across distros).
+  - Harden EGL_NONE native display filtering in libEGL_maleoon910.so.0 against foreign X11/XCB Display* pointers and route EGL_PLATFORM_DEVICE_EXT cleanly to GBM.
+  - Wrap eglQueryDmaBufFormatsEXT and eglQueryDmaBufModifiersEXT in libEGL_maleoon910.so.0 to fix libGFX_hisi.so.0.8.0 never writing *num_modifiers when modifiers != NULL and omitting DRM_FORMAT_MOD_LINEAR (0x0) from RGB/RGBA formats.
+  - Auto-enable KWIN_DRM_NO_AMS=1 on KWin <= 6.3 (where DrmPlane::init() ignores KWIN_DRM_USE_MODIFIERS=0 and parses Kirin 9000C's 0-modifier IN_FORMATS blob into an empty format map), while keeping Atomic Mode Setting on KWin >= 6.4 (e.g. Fedora 45).
+- Add scripts/build-deb.sh to build a local arm64 .deb package (recommended install method for Debian/Ubuntu) with dpkg flatpak trigger and KWin <= 6.3 auto-detection.
+- Fix scripts/install.sh and spec file using cp -a --no-preserve=ownership so /etc/* system directories always retain root:root ownership.
+
 * Thu Dec 10 2026 maleoon910-wayland-compat contributors - 1.2.7-1
 - Fix critical packaging bug: .gitignore pattern "*.so.*" accidentally ignored config/ld.so.conf.d/99-maleoon910.conf, causing install.sh and build-rpm.sh on fresh git clones to fail halfway through installation.
 - Add pre-flight completeness check in scripts/install.sh so missing repository files abort cleanly before modifying the target root.

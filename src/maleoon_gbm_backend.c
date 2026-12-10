@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "maleoon_gbm_abi.h"
+#include "maleoon_proc.h"
 
 #ifndef MALEOON_DIR
 #define MALEOON_DIR "/usr/lib64/maleoon910"
@@ -471,6 +472,13 @@ static void m_surface_destroy(struct gbm_surface *surf) {
 }
 
 static struct gbm_device *m_create_device(int fd, uint32_t gbm_backend_version) {
+    if (maleoon_is_xserver_process()) {
+        if (dbg()) {
+            fprintf(stderr, "[GBM-MALEOON] Skipping X server process (%s); deferring to Mesa\n",
+                    program_invocation_short_name ? program_invocation_short_name : "?");
+        }
+        return NULL;
+    }
     if (access("/dev/hvgr0", R_OK | W_OK) != 0) return NULL;
     if (!hisi()) return NULL;
 
