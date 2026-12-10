@@ -8,11 +8,17 @@ fi
 
 TARGET="/"
 LIBDIR=""
+PURGE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) TARGET="$2"; shift 2 ;;
         --libdir) LIBDIR="$2"; shift 2 ;;
-        -h|--help) echo "用法: sudo $0 [--target <root>] [--libdir <dir>]"; exit 0 ;;
+        --purge) PURGE=1; shift ;;
+        -h|--help)
+            echo "用法: sudo $0 [--target <root>] [--libdir <dir>] [--purge]"
+            echo "  --purge  同时移除 KWIN_DRM_USE_MODIFIERS=0（默认在麒麟 hisi-dpu 平台保留，防止退回开源 Mesa 后 KWin 6 Wayland 黑屏）"
+            exit 0
+            ;;
         *) echo "未知参数: $1" >&2; exit 1 ;;
     esac
 done
@@ -50,11 +56,18 @@ rm -f \
     "${TARGET}/etc/systemd/user/plasma-login-kwin_wayland.service.d/10-maleoon910.conf" \
     "${TARGET}/etc/systemd/user/plasma-login.service.d/10-maleoon910.conf" \
     "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf" \
-    "${TARGET}/etc/environment.d/90-kwin-hisi-drm.conf" \
-    "${TARGET}/etc/profile.d/kwin-hisi-drm.sh" \
     "${TARGET}/etc/udev/rules.d/99-hvgr-maleoon.rules" \
     "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json" \
     "${TARGET}/etc/ld.so.conf.d/99-maleoon910.conf"
+
+if [ "$PURGE" -eq 1 ]; then
+    rm -f \
+        "${TARGET}/etc/environment.d/90-kwin-hisi-drm.conf" \
+        "${TARGET}/etc/profile.d/kwin-hisi-drm.sh"
+else
+    echo "提示: 已保留 KWIN_DRM_USE_MODIFIERS=0 (/etc/environment.d/90-kwin-hisi-drm.conf 与 /etc/profile.d/kwin-hisi-drm.sh)，"
+    echo "      避免麒麟 9000C 原厂 hisi-dpu 内核退回开源 Mesa 后 KWin 6 Wayland 黑屏（如需彻底删除请追加 --purge）。"
+fi
 rmdir \
     "${TARGET}/usr/libexec/maleoon910-bin" \
     "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d" \

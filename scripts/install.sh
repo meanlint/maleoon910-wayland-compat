@@ -48,6 +48,30 @@ if [ ! -f "$BLOBS_DIR/usr/lib64/maleoon910/libGFX_hisi.so.0.8.0" ] && \
     exit 1
 fi
 
+# Pre-flight check: ensure all required repository config/script files exist before modifying target root
+for req in \
+    config/glvnd/egl_vendor.d/10_maleoon910.json \
+    config/environment.d/90-kwin-hisi-drm.conf \
+    config/ld.so.conf.d/99-maleoon910.conf \
+    config/profile.d/kwin-hisi-drm.sh \
+    config/systemd/user/plasma-kwin_wayland.service.d/10-maleoon910.conf \
+    config/systemd/user/plasma-login-kwin_wayland.service.d/10-maleoon910.conf \
+    config/systemd/user/plasma-login.service.d/10-maleoon910.conf \
+    config/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf \
+    config/systemd-system/maleoon910-flatpak-gl.service \
+    config/udev/rules.d/99-hvgr-maleoon.rules \
+    config/vulkan/icd.d/maleoon_vulkan.json \
+    config/xdg/plasma-workspace/env/90-maleoon910.sh \
+    config/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh \
+    scripts/verify.sh \
+    scripts/sync-flatpak-gl.sh \
+    scripts/plasma-keyboard-wrapper.sh; do
+    if [ ! -f "$REPO_DIR/$req" ]; then
+        echo "错误: 仓库文件缺失: $REPO_DIR/$req（未对目标系统做任何修改，请重新拉取完整仓库）" >&2
+        exit 1
+    fi
+done
+
 echo "目标根目录: ${TARGET:-/}  库目录 (LIBDIR): ${LIBDIR}"
 
 if [ "$REBUILD" -eq 1 ] || [ ! -f "$REPO_DIR/build/libEGL_maleoon910.so.0" ] || [ ! -f "$REPO_DIR/build/hisi-dpu_gbm.so" ] || \
@@ -129,6 +153,6 @@ else
 fi
 
 echo ""
-echo "安装完成（v1.2.4 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
+echo "安装完成（v1.2.7 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
 echo "重新登录或重启进入 KDE Plasma (Wayland) 即可生效。"
 echo "验证命令: maleoon910-verify"

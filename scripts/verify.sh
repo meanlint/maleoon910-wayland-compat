@@ -28,7 +28,7 @@ detect_libdir() {
 
 LIBDIR="$(detect_libdir)"
 
-echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.6 GLVND + Native GBM + Flatpak GL) ==="
+echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.7 GLVND + Native GBM + Flatpak GL) ==="
 echo "Kernel: $(uname -r)  LIBDIR: ${LIBDIR}"
 
 # 1. Kernel & device nodes

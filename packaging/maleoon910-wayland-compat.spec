@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.6
+Version:        1.2.7
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -153,6 +153,11 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Thu Dec 10 2026 maleoon910-wayland-compat contributors - 1.2.7-1
+- Fix critical packaging bug: .gitignore pattern "*.so.*" accidentally ignored config/ld.so.conf.d/99-maleoon910.conf, causing install.sh and build-rpm.sh on fresh git clones to fail halfway through installation.
+- Add pre-flight completeness check in scripts/install.sh so missing repository files abort cleanly before modifying the target root.
+- Preserve KWIN_DRM_USE_MODIFIERS=0 by default in scripts/uninstall.sh (add --purge to remove it) so falling back to stock Mesa on Kirin 9000C hisi-dpu does not black-screen KDE Plasma 6 Wayland.
+
 * Thu Dec 10 2026 maleoon910-wayland-compat contributors - 1.2.6-1
 - Fix critical self-deadlock on Wayland clients (causing black screen with only mouse cursor at plasma-login): modern libwayland-client implements wl_proxy_marshal_array* as PLT wrappers around wl_proxy_marshal_array_flags(), so calling real wl_proxy_marshal_array while holding xdg_lock re-entered our interposed wl_proxy_marshal_array_flags() on the same thread. Dispatch directly to real wl_proxy_marshal_array_flags() and add a per-thread re-entrancy guard (g_in_bridge_marshal).
 

@@ -12,6 +12,8 @@ dist/
 *.o
 *.so
 *.so.*
+!config/ld.so.conf.d/
+!config/ld.so.conf.d/*
 *.rpm
 *.deb
 *.tar.gz
