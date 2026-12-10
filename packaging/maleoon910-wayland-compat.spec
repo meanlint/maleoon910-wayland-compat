@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.4
+Version:        1.2.5
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -153,6 +153,16 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Thu Dec 10 2026 maleoon910-wayland-compat contributors - 1.2.5-1
+- Harden xdg_surface configure guard in libmaleoon_wl_bridge.so against real-world KDE Plasma popup/notification crashes (e.g. NetworkManager switch):
+  - Key tracking tables by Wayland object identity (wl_display*, wl_proxy_get_id) instead of raw wl_proxy* pointers so Qt6 wl_proxy_create_wrapper() proxies are always matched.
+  - Transition configured=1 strictly on xdg_surface.ack_configure (matching KWin 6 configureAcknowledged and wlroots) and stop wrapping xdg_surface listeners.
+  - Track per-wl_surface committed/pending buffer state: reset configured=0 on NULL-buffer unmap commits, and automatically inject wl_surface.attach(NULL, 0, 0) before an unconfigured initial commit if a stale async frame remained attached.
+  - Unify interception across all 8 wl_proxy_marshal* entry points with atomic xdg_lock serialization between state updates and wire writes.
+  - Wrap wl_display_dispatch, wl_display_dispatch_pending, and wl_display_dispatch*_timeout with default-queue normalization so synthetic wl_buffer.release never starves on either custom or default queues.
+  - Replace fixed 512-entry tables with compact dynamically growing arrays (128 -> 65536) with swap-remove, debug overflow warnings, and per-display purge on wl_display_disconnect().
+- Add org.kde.plasma.keyboard.desktop bare Exec= check to maleoon910-verify and document KWin drop-in PATH override behavior.
+
 * Wed Dec 09 2026 maleoon910-wayland-compat contributors - 1.2.4-1
 - Add Wayland xdg_surface configure state guard in libmaleoon_wl_bridge.so: prevent libGFX_hisi's async background swap thread from attaching a stale wl_buffer onto an unconfigured xdg_surface (root cause of repeated plasmashell crashes with "xdg_surface: error 3: attached a buffer before configure event"), safely reclaiming dropped wl_buffers on their owning wl_event_queue.
 - Guard wl_proxy_unref() teardown against post-disconnect destruction when no live wl_displays remain.

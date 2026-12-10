@@ -28,7 +28,7 @@ detect_libdir() {
 
 LIBDIR="$(detect_libdir)"
 
-echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.4 GLVND + Native GBM + Flatpak GL) ==="
+echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.5 GLVND + Native GBM + Flatpak GL) ==="
 echo "Kernel: $(uname -r)  LIBDIR: ${LIBDIR}"
 
 # 1. Kernel & device nodes
@@ -76,6 +76,17 @@ for old in libEGL.so.1 libGLESv2.so.2 libgbm.so.1 libwayland-egl.so.1; do
         warn "Legacy shim ${LIBDIR}/maleoon910-gles/$old still exists"
     fi
 done
+
+# Check plasma-keyboard .desktop uses a bare command name so PATH wrapper takes effect
+PK_DESKTOP="/usr/share/applications/org.kde.plasma.keyboard.desktop"
+if [ -f "$PK_DESKTOP" ]; then
+    PK_EXEC="$(awk -F= '/^Exec=/{print $2; exit}' "$PK_DESKTOP" | awk '{print $1}')"
+    if [ "$PK_EXEC" = "plasma-keyboard" ]; then
+        pass "org.kde.plasma.keyboard.desktop uses bare Exec=plasma-keyboard (PATH wrapper active)"
+    else
+        warn "org.kde.plasma.keyboard.desktop Exec='$PK_EXEC' is not bare 'plasma-keyboard' (PATH wrapper may be bypassed in user session)"
+    fi
+fi
 
 # 3. Session environment
 if [ "${XDG_SESSION_TYPE:-}" = "wayland" ]; then
