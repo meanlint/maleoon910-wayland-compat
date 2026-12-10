@@ -7,7 +7,9 @@
 > - **本仓库不包含任何华为或麒麟专有闭源驱动、编译器或固件二进制文件。**
 > - 用户需使用本项目提供的 `scripts/extract-blobs.sh`，从自己合法拥有的擎云电脑原厂预装系统（Kylin V10 / UOS）中本地提取所需的闭源库与固件。
 >
-> **配套系统性能调优项目（Fedora）**：如果在 Fedora 上开启 GPU 硬件加速后仍感觉桌面卡顿（Fedora 默认 `tuned` 将 CPU 降频至 418 MHz、原厂 5.10 内核缺少 `zswap` 与 `zstd` initramfs 支持），建议同时配合安装 [kirin9000c-fedora-tuning](https://github.com/meanlint/kirin9000c-fedora-tuning)（提供预打包通用 `noarch` RPM，一键完成 CPU 满频调频方案、动态 ZRAM 与 `dracut` gzip 兼容配置）。
+> **配套开源生态项目**：
+> - **Fedora 性能与系统调优**：[kirin9000c-fedora-tuning](https://github.com/meanlint/kirin9000c-fedora-tuning)（提供预打包通用 `noarch` RPM，一键完成 CPU 满频调频方案、动态 ZRAM 与 `dracut` gzip 兼容配置，消除 Fedora 默认 `tuned` 降频至 418 MHz 导致的卡顿）。
+> - **全发行版声卡音频路由修复**：[kirin9000c-linux-audio](https://github.com/meanlint/kirin9000c-linux-audio)（提供通用 `noarch` RPM / `_all.deb` / 通用脚本，原生接入 PipeWire ACP 与 PulseAudio，解决麒麟 9000C 声卡 DMA 卡死导致视频卡在第一帧及耳机/HDMI/DP 热插拔路由问题）。
 
 ---
 
