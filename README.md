@@ -13,7 +13,7 @@
 
 ---
 
-## 工作原理（v1.2.11 原生插件 + Flatpak GL 扩展架构）
+## 工作原理（v1.2.12 原生插件 + Flatpak GL 扩展架构）
 
 华为 Maleoon 910 的原厂闭源用户态驱动（`libGFX_hisi.so.0.8.0` / `libhvgr.so`）最初面向旧版 Wayland/UKUI 环境构建。本项目彻底放弃了容易与 Mesa/GLX 冲突的 `LD_LIBRARY_PATH` 覆盖，改用 Linux 标准图形插件接口与标准 Flatpak GL 扩展无缝接入系统图形栈：
 
@@ -98,7 +98,7 @@ cd maleoon910-wayland-compat
 ./scripts/extract-blobs.sh --from-tarball /path/to/maleoon910-blobs-local.tar.gz
 ```
 
-**情况 B：在 Fedora / 目标 Linux 中直接挂载原厂分区提取**
+**情况 B：在 Fedora / 目标 Linux 中直接挂载原厂分区提取**（若目标 Debian/Ubuntu/Deepin 系统已安装了麒麟原厂内核 `.deb` 及其依赖 `hw-maleoon-910` + `hw-osal`，也可直接在本机运行 `./scripts/extract-blobs.sh --from /`，无需挂载原厂分区；`v1.2.12+` 的 `.deb` 与 `hw-maleoon-910` 零冲突共存）
 ```bash
 sudo mkdir -p /mnt/kylin
 sudo mount -o ro /dev/<你的原厂系统根分区> /mnt/kylin

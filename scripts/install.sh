@@ -83,11 +83,26 @@ else
     echo "[1/5] 使用已编译的 ./build/*.so*"
 fi
 
+dpkg_owned_by_other() {
+    local path="$1" adm="${TARGET}/var/lib/dpkg" out=""
+    if command -v dpkg-query >/dev/null 2>&1 && [ -f "${adm}/status" ]; then
+        out="$(dpkg-query --admindir="$adm" -S "$path" 2>/dev/null || true)"
+    fi
+    [ -n "$out" ] || return 1
+    printf '%s\n' "$out" | awk -F: '{print $1}' | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+        | grep -vqE '^(maleoon910-wayland-compat(:arm64)?|)$'
+}
+
 echo "[2/5] 安装闭源驱动与固件到隔离目录 ${TARGET}${LIBDIR}/maleoon910/ ..."
 if [ -d "$BLOBS_DIR/usr/lib64/maleoon910" ]; then
-    mkdir -p "${TARGET}${LIBDIR}/maleoon910" "${TARGET}/vendor/firmware"
+    mkdir -p "${TARGET}${LIBDIR}/maleoon910"
     cp -a --no-preserve=ownership "$BLOBS_DIR/usr/lib64/maleoon910/." "${TARGET}${LIBDIR}/maleoon910/"
-    cp -a --no-preserve=ownership "$BLOBS_DIR/vendor/firmware/jmcp_riscv_cf.bin" "${TARGET}/vendor/firmware/"
+    if dpkg_owned_by_other /vendor/firmware/jmcp_riscv_cf.bin && [ -f "${TARGET}/vendor/firmware/jmcp_riscv_cf.bin" ]; then
+        echo "      检测到已由系统包（如 hw-maleoon-910）提供 /vendor/firmware/jmcp_riscv_cf.bin，保留原包固件。"
+    else
+        mkdir -p "${TARGET}/vendor/firmware"
+        cp -a --no-preserve=ownership "$BLOBS_DIR/vendor/firmware/jmcp_riscv_cf.bin" "${TARGET}/vendor/firmware/"
+    fi
 fi
 
 echo "[3/5] 安装原生 GLVND Vendor ICD、Mesa GBM 后端插件与 Wayland 桥接库..."
@@ -108,14 +123,22 @@ cp -a --no-preserve=ownership "$REPO_DIR/src/"*.c "$REPO_DIR/src/"*.h "$REPO_DIR
 
 echo "[4/5] 安装 Vulkan ICD、udev 规则、Flatpak GL 同步工具与 KDE Plasma Wayland 配置..."
 mkdir -p "${TARGET}/etc" "${TARGET}/var/lib/maleoon910-wayland-compat"
-for d in environment.d ld.so.conf.d profile.d systemd udev vulkan xdg; do
+for d in environment.d ld.so.conf.d profile.d systemd udev xdg; do
     mkdir -p "${TARGET}/etc/$d"
     cp -a --no-preserve=ownership "$REPO_DIR/config/$d/." "${TARGET}/etc/$d/"
 done
+if dpkg_owned_by_other /etc/vulkan/icd.d/maleoon_vulkan.json && [ -f "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json" ]; then
+    echo "      检测到已由系统包（如 hw-maleoon-910）提供 /etc/vulkan/icd.d/maleoon_vulkan.json，保留原包 Vulkan ICD。"
+else
+    mkdir -p "${TARGET}/etc/vulkan/icd.d"
+    cp -a --no-preserve=ownership "$REPO_DIR/config/vulkan/icd.d/maleoon_vulkan.json" "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json"
+    if [ "$LIBDIR" != "/usr/lib64" ]; then
+        sed -i "s|/usr/lib64|${LIBDIR}|g" "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json"
+    fi
+fi
 if [ "$LIBDIR" != "/usr/lib64" ]; then
     for cfg in \
         "${TARGET}/etc/ld.so.conf.d/99-maleoon910.conf" \
-        "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json" \
         "${TARGET}/etc/systemd/user/plasma-login.service.d/10-maleoon910.conf" \
         "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf"; do
         [ -f "$cfg" ] && sed -i "s|/usr/lib64|${LIBDIR}|g" "$cfg"
@@ -199,6 +222,6 @@ else
 fi
 
 echo ""
-echo "安装完成（v1.2.11 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
+echo "安装完成（v1.2.12 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
 echo "重新登录或重启进入 KDE Plasma (Wayland) 即可生效。"
 echo "验证命令: maleoon910-verify"

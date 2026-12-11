@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.11
+Version:        1.2.12
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -155,6 +155,11 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.2.12-1
+- Allow seamless coexistence with Kylin's hw-maleoon-910 package (pulled in by official linux-image-5.10.97-*-9000c .deb packages on Debian/Ubuntu/Deepin):
+  - Store DEB copies of jmcp_riscv_cf.bin and maleoon_vulkan.json under /usr/share/maleoon910-wayland-compat/{firmware,vulkan}/ instead of directly claiming /vendor/firmware/jmcp_riscv_cf.bin and /etc/vulkan/icd.d/maleoon_vulkan.json, eliminating dpkg overwrite errors against hw-maleoon-910.
+  - Deploy/clean those two shared paths conditionally in DEB postinst/postrm (and install.sh/uninstall.sh) only when not owned by another package such as hw-maleoon-910, preventing duplicate Vulkan ICD entries and never deleting hw-maleoon-910 files on uninstall.
+
 * Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.2.11-1
 - Revert KWin <= 6.3 SCHED_RR launcher (maleoon_kwin_rt_launcher) while keeping zero-leak LD_PRELOAD self-stripping and multi-GPU DRM driver filtering:
   - Setting SCHED_RR priority 1 on kwin_wayland before main() while dropping CAP_SYS_NICE caused all 15+ child threads (gpu-work-client, QDBusConnection, QQmlThread, etc.) to inherit SCHED_RR 1 while libGFX_hisi's gpu-work-server failed to elevate to RR 99 (EPERM), creating RT priority inversion and bringing back cursor flicker on Debian 13 (KWin 6.3.6).

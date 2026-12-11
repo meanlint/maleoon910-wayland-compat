@@ -61,13 +61,20 @@ mkdir -p \
     "${PKG_ROOT}${LIBDIR}/maleoon910-gles/src" \
     "${PKG_ROOT}${LIBDIR}/gbm" \
     "${PKG_ROOT}/usr/share/glvnd/egl_vendor.d" \
-    "${PKG_ROOT}/vendor/firmware" \
+    "${PKG_ROOT}/usr/share/maleoon910-wayland-compat/firmware" \
+    "${PKG_ROOT}/usr/share/maleoon910-wayland-compat/vulkan" \
     "${PKG_ROOT}/etc" \
     "${PKG_ROOT}/var/lib/maleoon910-wayland-compat"
 
 cp -a --no-preserve=ownership "$SRC_STAGE/blobs/usr/lib64/maleoon910/." "${PKG_ROOT}${LIBDIR}/maleoon910/"
 chmod 755 "${PKG_ROOT}${LIBDIR}/maleoon910"
-cp -a --no-preserve=ownership "$SRC_STAGE/blobs/vendor/firmware/jmcp_riscv_cf.bin" "${PKG_ROOT}/vendor/firmware/"
+# Keep firmware & Vulkan ICD templates in our own package namespace so dpkg never
+# collides with Kylin's hw-maleoon-910 package (required by linux-image-5.10.97-*-9000c).
+install -Dm644 "$SRC_STAGE/blobs/vendor/firmware/jmcp_riscv_cf.bin" \
+    "${PKG_ROOT}/usr/share/maleoon910-wayland-compat/firmware/jmcp_riscv_cf.bin"
+install -Dm644 "$SRC_STAGE/config/vulkan/icd.d/maleoon_vulkan.json" \
+    "${PKG_ROOT}/usr/share/maleoon910-wayland-compat/vulkan/maleoon_vulkan.json"
+sed -i "s|/usr/lib64|${LIBDIR}|g" "${PKG_ROOT}/usr/share/maleoon910-wayland-compat/vulkan/maleoon_vulkan.json"
 
 install -Dm755 "$SRC_STAGE/build/libEGL_maleoon910.so.0" "${PKG_ROOT}${LIBDIR}/libEGL_maleoon910.so.0"
 install -Dm755 "$SRC_STAGE/build/hisi-dpu_gbm.so" "${PKG_ROOT}${LIBDIR}/gbm/hisi-dpu_gbm.so"
@@ -78,14 +85,13 @@ install -Dm755 "$SRC_STAGE/build/libmaleoon_wl_bridge.so" "${PKG_ROOT}${LIBDIR}/
 install -Dm755 "$SRC_STAGE/build/libmaleoon_kwin_drm_shim.so" "${PKG_ROOT}${LIBDIR}/maleoon910-gles/libmaleoon_kwin_drm_shim.so"
 cp -a --no-preserve=ownership "$SRC_STAGE/src/"*.c "$SRC_STAGE/src/"*.h "$SRC_STAGE/Makefile" "${PKG_ROOT}${LIBDIR}/maleoon910-gles/src/"
 
-for d in environment.d ld.so.conf.d profile.d systemd udev vulkan xdg; do
+for d in environment.d ld.so.conf.d profile.d systemd udev xdg; do
     mkdir -p "${PKG_ROOT}/etc/$d"
     cp -a --no-preserve=ownership "$SRC_STAGE/config/$d/." "${PKG_ROOT}/etc/$d/"
 done
 
 for cfg in \
     "${PKG_ROOT}/etc/ld.so.conf.d/99-maleoon910.conf" \
-    "${PKG_ROOT}/etc/vulkan/icd.d/maleoon_vulkan.json" \
     "${PKG_ROOT}/etc/systemd/user/plasma-login.service.d/10-maleoon910.conf" \
     "${PKG_ROOT}/etc/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf"; do
     [ -f "$cfg" ] && sed -i "s|/usr/lib64|${LIBDIR}|g" "$cfg"
@@ -121,7 +127,6 @@ EOF
 
 cat > "$PKG_ROOT/DEBIAN/conffiles" <<'EOF'
 /etc/ld.so.conf.d/99-maleoon910.conf
-/etc/vulkan/icd.d/maleoon_vulkan.json
 /etc/udev/rules.d/99-hvgr-maleoon.rules
 /etc/systemd/user/plasma-kwin_wayland.service.d/10-maleoon910.conf
 /etc/systemd/user/plasma-login-kwin_wayland.service.d/10-maleoon910.conf
@@ -141,6 +146,33 @@ EOF
 cat > "$PKG_ROOT/DEBIAN/postinst" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+
+owned_by_other_pkg() {
+    local path="$1" out
+    out="$(dpkg-query -S "$path" 2>/dev/null || true)"
+    [ -n "$out" ] || return 1
+    printf '%s\n' "$out" | awk -F: '{print $1}' | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+        | grep -vqE '^(maleoon910-wayland-compat(:arm64)?|)$'
+}
+
+sync_shared_assets() {
+    mkdir -p /var/lib/maleoon910-wayland-compat
+    if owned_by_other_pkg /vendor/firmware/jmcp_riscv_cf.bin && [ -f /vendor/firmware/jmcp_riscv_cf.bin ]; then
+        rm -f /var/lib/maleoon910-wayland-compat/managed-firmware
+    else
+        mkdir -p /vendor/firmware
+        install -m 644 /usr/share/maleoon910-wayland-compat/firmware/jmcp_riscv_cf.bin /vendor/firmware/jmcp_riscv_cf.bin
+        touch /var/lib/maleoon910-wayland-compat/managed-firmware
+    fi
+
+    if owned_by_other_pkg /etc/vulkan/icd.d/maleoon_vulkan.json && [ -f /etc/vulkan/icd.d/maleoon_vulkan.json ]; then
+        rm -f /var/lib/maleoon910-wayland-compat/managed-vulkan-icd
+    else
+        mkdir -p /etc/vulkan/icd.d
+        install -m 644 /usr/share/maleoon910-wayland-compat/vulkan/maleoon_vulkan.json /etc/vulkan/icd.d/maleoon_vulkan.json
+        touch /var/lib/maleoon910-wayland-compat/managed-vulkan-icd
+    fi
+}
 
 configure_kwin_ams() {
     local kwin_needs_ams_shim=0 lib ver maj rest min
@@ -202,6 +234,7 @@ if command -v udevadm >/dev/null 2>&1; then
     udevadm trigger --subsystem-match=misc --subsystem-match=drm 2>/dev/null || true
 fi
 
+sync_shared_assets
 configure_kwin_ams
 
 if command -v systemctl >/dev/null 2>&1; then
@@ -243,7 +276,30 @@ cat > "$PKG_ROOT/DEBIAN/postrm" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
+owned_by_other_pkg() {
+    local path="$1" out
+    out="$(dpkg-query -S "$path" 2>/dev/null || true)"
+    [ -n "$out" ] || return 1
+    printf '%s\n' "$out" | awk -F: '{print $1}' | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+        | grep -vqE '^(maleoon910-wayland-compat(:arm64)?|)$'
+}
+
 /sbin/ldconfig
+
+if [ "${1:-}" = "remove" ] || [ "${1:-}" = "purge" ]; then
+    if [ -f /var/lib/maleoon910-wayland-compat/managed-firmware ]; then
+        if ! owned_by_other_pkg /vendor/firmware/jmcp_riscv_cf.bin; then
+            rm -f /vendor/firmware/jmcp_riscv_cf.bin
+        fi
+        rm -f /var/lib/maleoon910-wayland-compat/managed-firmware
+    fi
+    if [ -f /var/lib/maleoon910-wayland-compat/managed-vulkan-icd ]; then
+        if ! owned_by_other_pkg /etc/vulkan/icd.d/maleoon_vulkan.json; then
+            rm -f /etc/vulkan/icd.d/maleoon_vulkan.json
+        fi
+        rm -f /var/lib/maleoon910-wayland-compat/managed-vulkan-icd
+    fi
+fi
 
 if [ "${1:-}" = "purge" ]; then
     rm -f /etc/environment.d/91-kwin-hisi-drm-no-ams.conf \

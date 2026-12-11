@@ -43,6 +43,16 @@ for d in "${LIBDIRS[@]}"; do
     rm -rf "${TARGET}${d}/maleoon910-gles" "${TARGET}${d}/maleoon910"
 done
 
+dpkg_owned_by_other() {
+    local path="$1" adm="${TARGET}/var/lib/dpkg" out=""
+    if command -v dpkg-query >/dev/null 2>&1 && [ -f "${adm}/status" ]; then
+        out="$(dpkg-query --admindir="$adm" -S "$path" 2>/dev/null || true)"
+    fi
+    [ -n "$out" ] || return 1
+    printf '%s\n' "$out" | awk -F: '{print $1}' | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+        | grep -vqE '^(maleoon910-wayland-compat(:arm64)?|)$'
+}
+
 rm -f \
     "${TARGET}/etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service" \
     "${TARGET}/usr/lib/systemd/system/maleoon910-flatpak-gl.service" \
@@ -60,8 +70,11 @@ rm -f \
     "${TARGET}/etc/systemd/user/plasma-login.service.d/10-maleoon910.conf" \
     "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf" \
     "${TARGET}/etc/udev/rules.d/99-hvgr-maleoon.rules" \
-    "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json" \
     "${TARGET}/etc/ld.so.conf.d/99-maleoon910.conf"
+
+if ! dpkg_owned_by_other /etc/vulkan/icd.d/maleoon_vulkan.json; then
+    rm -f "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json"
+fi
 
 # Restore kwin_wayland cap_sys_nice+ep if stripped for KWin <= 6.3 AMS shim
 if [ -x "${TARGET}/usr/bin/kwin_wayland" ] && command -v setcap >/dev/null 2>&1; then
@@ -110,7 +123,10 @@ rmdir \
 
 echo "[2/3] 移除状态目录、工具脚本与 GPU 固件..."
 rm -rf "${TARGET}/usr/share/maleoon910-wayland-compat" "${TARGET}/var/lib/maleoon910-wayland-compat"
-rm -f "${TARGET}/usr/bin/maleoon910-verify" "${TARGET}/vendor/firmware/jmcp_riscv_cf.bin"
+rm -f "${TARGET}/usr/bin/maleoon910-verify"
+if ! dpkg_owned_by_other /vendor/firmware/jmcp_riscv_cf.bin; then
+    rm -f "${TARGET}/vendor/firmware/jmcp_riscv_cf.bin"
+fi
 
 echo "[3/3] 刷新动态库缓存..."
 if [ -z "$TARGET" ]; then
