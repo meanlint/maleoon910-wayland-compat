@@ -28,7 +28,7 @@ detect_libdir() {
 
 LIBDIR="$(detect_libdir)"
 
-echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.12 GLVND + Native GBM + Flatpak GL) ==="
+echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.13 GLVND + Native GBM + Flatpak GL) ==="
 echo "Kernel: $(uname -r)  LIBDIR: ${LIBDIR}"
 
 # 1. Kernel & device nodes
@@ -107,6 +107,19 @@ for _kwin_lib in "${LIBDIR}"/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/a
                 warn "KWin ${_kv} <= 6.3 is using legacy KMS (KWIN_DRM_NO_AMS=1); upgrade to v1.2.11 AMS shim to avoid cursor flicker"
             else
                 warn "KWin ${_kv} <= 6.3 detected without AMS shim or KWIN_DRM_NO_AMS=1 (hisi-dpu IN_FORMATS bug may cause black screen)"
+            fi
+        elif [ "$_kmaj" -gt 6 ] 2>/dev/null || { [ "$_kmaj" -eq 6 ] 2>/dev/null && [ "$_kmin" -ge 4 ] 2>/dev/null; }; then
+            if [ -x /usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin ]; then
+                _gen_out="$(/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin 2>/dev/null || true)"
+                if [ -n "${KWIN_DRM_OVERRIDE_SAFETY_MARGIN:-}" ]; then
+                    pass "KWin ${_kv} >= 6.4 running with KWIN_DRM_OVERRIDE_SAFETY_MARGIN=${KWIN_DRM_OVERRIDE_SAFETY_MARGIN} (60+ FPS hisi-dpu pacing)"
+                elif [ -n "$_gen_out" ]; then
+                    pass "KWin ${_kv} >= 6.4 auto safety-margin generator ready (${_gen_out}; takes effect on next login)"
+                else
+                    warn "KWin ${_kv} >= 6.4 safety-margin generator returned empty output"
+                fi
+            else
+                warn "KWin ${_kv} >= 6.4 missing 90-maleoon910-kwin-margin generator (default 1ms safety margin locks hisi-dpu to 30 FPS)"
             fi
         fi
         break

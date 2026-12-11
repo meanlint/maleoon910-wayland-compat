@@ -60,6 +60,7 @@ rm -f \
     "${TARGET}/usr/libexec/maleoon910-plasma-keyboard" \
     "${TARGET}/usr/libexec/maleoon910-bin/plasma-keyboard" \
     "${TARGET}/usr/libexec/maleoon910-kwin-ams/kwin_wayland" \
+    "${TARGET}/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin" \
     "${TARGET}/usr/share/glvnd/egl_vendor.d/10_maleoon910.json" \
     "${TARGET}/etc/xdg/plasma-workspace/env/90-maleoon910.sh" \
     "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh" \

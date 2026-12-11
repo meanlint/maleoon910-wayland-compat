@@ -36,7 +36,8 @@ for req in \
     config/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh \
     scripts/verify.sh \
     scripts/sync-flatpak-gl.sh \
-    scripts/plasma-keyboard-wrapper.sh; do
+    scripts/plasma-keyboard-wrapper.sh \
+    scripts/kwin-safety-margin-generator.py; do
     if [ ! -f "$REPO_DIR/$req" ]; then
         echo "错误: 仓库文件缺失: $REPO_DIR/$req（请重新拉取完整仓库）" >&2
         exit 1
@@ -101,6 +102,7 @@ chmod 755 "${PKG_ROOT}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.s
 install -Dm755 "$SRC_STAGE/scripts/verify.sh" "${PKG_ROOT}/usr/bin/maleoon910-verify"
 install -Dm755 "$SRC_STAGE/scripts/sync-flatpak-gl.sh" "${PKG_ROOT}/usr/libexec/maleoon910-sync-flatpak-gl"
 install -Dm755 "$SRC_STAGE/scripts/plasma-keyboard-wrapper.sh" "${PKG_ROOT}/usr/libexec/maleoon910-bin/plasma-keyboard"
+install -Dm755 "$SRC_STAGE/scripts/kwin-safety-margin-generator.py" "${PKG_ROOT}/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin"
 install -Dm644 "$SRC_STAGE/config/systemd-system/maleoon910-flatpak-gl.service" "${PKG_ROOT}/usr/lib/systemd/system/maleoon910-flatpak-gl.service"
 install -Dm644 "$SRC_STAGE/README.md" "${PKG_ROOT}/usr/share/doc/maleoon910-wayland-compat/README.md"
 install -Dm644 "$SRC_STAGE/LICENSE" "${PKG_ROOT}/usr/share/doc/maleoon910-wayland-compat/copyright"

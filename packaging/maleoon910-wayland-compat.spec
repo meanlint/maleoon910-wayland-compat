@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.12
+Version:        1.2.13
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -75,6 +75,7 @@ chmod 755 %{buildroot}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.s
 install -Dm755 scripts/verify.sh %{buildroot}/usr/bin/maleoon910-verify
 install -Dm755 scripts/sync-flatpak-gl.sh %{buildroot}/usr/libexec/maleoon910-sync-flatpak-gl
 install -Dm755 scripts/plasma-keyboard-wrapper.sh %{buildroot}/usr/libexec/maleoon910-bin/plasma-keyboard
+install -Dm755 scripts/kwin-safety-margin-generator.py %{buildroot}/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin
 install -Dm644 config/systemd-system/maleoon910-flatpak-gl.service %{buildroot}/usr/lib/systemd/system/maleoon910-flatpak-gl.service
 mkdir -p %{buildroot}/var/lib/maleoon910-wayland-compat
 install -Dm644 README.md %{buildroot}/usr/share/doc/%{name}/README.md
@@ -134,6 +135,7 @@ fi
 /usr/libexec/maleoon910-sync-flatpak-gl
 %dir /usr/libexec/maleoon910-bin
 /usr/libexec/maleoon910-bin/plasma-keyboard
+/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin
 /usr/lib/systemd/system/maleoon910-flatpak-gl.service
 %dir /var/lib/maleoon910-wayland-compat
 /vendor/firmware/jmcp_riscv_cf.bin
@@ -155,6 +157,11 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.2.13-1
+- Fix KWin >= 6.4 (e.g. Fedora 45 Plasma 6.8) locking 60 Hz displays to 30.0 FPS on Kirin 9000C (hisi-dpu):
+  - KWin 6.4+ DrmCommitThread sleeps until (targetPageflipTime - 1000 us) before calling drmModeAtomicCommit(), which is too late for hisi-dpu's async kernel commit & hardware latch window, causing every frame to miss vblank and halve the compositor framerate (30.0 FPS instead of 60.0 FPS).
+  - Add systemd user-environment-generator (/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin) that automatically detects the active/preferred display refresh rate at session startup (from ~/.config/kwinoutputconfig.json with DRM connector fallback) and sets KWIN_DRM_OVERRIDE_SAFETY_MARGIN = clamp(round(0.36 * 1e6 / hz), 3000, 6000) (e.g. 60 Hz -> 6000 us [proven 99.74% 60 FPS], 75 Hz -> 4800 us, 100 Hz -> 3600 us, 120+ Hz -> 3000 us), while respecting user overrides and leaving KWin <= 6.3 untouched.
+
 * Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.2.12-1
 - Allow seamless coexistence with Kylin's hw-maleoon-910 package (pulled in by official linux-image-5.10.97-*-9000c .deb packages on Debian/Ubuntu/Deepin):
   - Store DEB copies of jmcp_riscv_cf.bin and maleoon_vulkan.json under /usr/share/maleoon910-wayland-compat/{firmware,vulkan}/ instead of directly claiming /vendor/firmware/jmcp_riscv_cf.bin and /etc/vulkan/icd.d/maleoon_vulkan.json, eliminating dpkg overwrite errors against hw-maleoon-910.

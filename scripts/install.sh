@@ -65,7 +65,8 @@ for req in \
     config/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh \
     scripts/verify.sh \
     scripts/sync-flatpak-gl.sh \
-    scripts/plasma-keyboard-wrapper.sh; do
+    scripts/plasma-keyboard-wrapper.sh \
+    scripts/kwin-safety-margin-generator.py; do
     if [ ! -f "$REPO_DIR/$req" ]; then
         echo "错误: 仓库文件缺失: $REPO_DIR/$req（未对目标系统做任何修改，请重新拉取完整仓库）" >&2
         exit 1
@@ -188,6 +189,7 @@ rm -f "${TARGET}/usr/libexec/maleoon910-plasma-keyboard" \
       "${TARGET}/usr/libexec/maleoon910-kwin-ams/kwin_wayland"
 rmdir "${TARGET}/usr/libexec/maleoon910-kwin-ams" 2>/dev/null || true
 install -Dm755 "$REPO_DIR/scripts/plasma-keyboard-wrapper.sh" "${TARGET}/usr/libexec/maleoon910-bin/plasma-keyboard"
+install -Dm755 "$REPO_DIR/scripts/kwin-safety-margin-generator.py" "${TARGET}/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin"
 install -Dm644 "$REPO_DIR/config/systemd-system/maleoon910-flatpak-gl.service" "${TARGET}/usr/lib/systemd/system/maleoon910-flatpak-gl.service"
 mkdir -p "${TARGET}/etc/systemd/system/multi-user.target.wants"
 ln -sf /usr/lib/systemd/system/maleoon910-flatpak-gl.service \
@@ -222,6 +224,6 @@ else
 fi
 
 echo ""
-echo "安装完成（v1.2.12 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
+echo "安装完成（v1.2.13 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
 echo "重新登录或重启进入 KDE Plasma (Wayland) 即可生效。"
 echo "验证命令: maleoon910-verify"
