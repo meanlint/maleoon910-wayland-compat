@@ -218,6 +218,7 @@ EOF
 /sbin/ldconfig
 
 if [ "${1:-}" = "remove" ] || [ "${1:-}" = "purge" ]; then
+    rm -f /dev/dri/hvgr* 2>/dev/null || true
     if [ -f /var/lib/maleoon910-wayland-compat/managed-firmware ]; then
         if ! maleoon_dpkg_owned_by_other /vendor/firmware/jmcp_riscv_cf.bin; then
             rm -f /vendor/firmware/jmcp_riscv_cf.bin

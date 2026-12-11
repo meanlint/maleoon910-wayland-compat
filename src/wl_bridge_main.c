@@ -10,10 +10,12 @@
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "maleoon_drm.h"
@@ -127,6 +129,175 @@ int drmGetMagic(int fd, uint32_t *magic) {
             fprintf(stderr, "[MALEOON-BRIDGE] drmGetMagic(fd=%d) faked -> 0 (render node)\n", fd);
         }
         return 0;
+    }
+    return r;
+}
+
+/* ==================== Part 0b: Flatpak --device=dri /dev/hvgr* fallback ====================
+ * Standard Flatpak --device=dri bind-mounts /dev/dri (but not /dev/hvgr0).
+ * Our udev rule hardlinks /dev/hvgr* into /dev/dri/hvgr* on devtmpfs, so
+ * Flatpak apps can drop --device=all completely while libhvgr / libGFX_hisi
+ * transparently fall back to /dev/dri/hvgr* when /dev/hvgr* returns ENOENT.
+ */
+static inline const char *hvgr_dri_fallback_path(const char *path, char *buf, size_t bufsz) {
+    if (!path || path[0] != '/' || strncmp(path, "/dev/hvgr", 9) != 0) return NULL;
+    const char *base = path + 5; /* "hvgr..." */
+    if (strchr(base, '/') != NULL) return NULL;
+    int n = snprintf(buf, bufsz, "/dev/dri/%s", base);
+    return (n > 0 && (size_t)n < bufsz) ? buf : NULL;
+}
+
+static inline int call_real_openat(int dirfd, const char *path, int flags, mode_t mode) {
+    static int (*real_fn)(int, const char *, int, ...) = NULL;
+    int (*fn)(int, const char *, int, ...) = __atomic_load_n(&real_fn, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (int (*)(int, const char *, int, ...))dlsym(RTLD_NEXT, "openat");
+        if (fn) __atomic_store_n(&real_fn, fn, __ATOMIC_RELEASE);
+    }
+    if (fn) return fn(dirfd, path, flags, mode);
+    return (int)syscall(SYS_openat, dirfd, path, flags, mode);
+}
+
+static inline int call_real_faccessat(int dirfd, const char *path, int mode, int flags) {
+    static int (*real_fn)(int, const char *, int, int) = NULL;
+    int (*fn)(int, const char *, int, int) = __atomic_load_n(&real_fn, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (int (*)(int, const char *, int, int))dlsym(RTLD_NEXT, "faccessat");
+        if (fn) __atomic_store_n(&real_fn, fn, __ATOMIC_RELEASE);
+    }
+    if (fn) return fn(dirfd, path, mode, flags);
+    return (int)syscall(SYS_faccessat, dirfd, path, mode, flags);
+}
+
+static int hvgr_openat_impl(int dirfd, const char *path, int flags, mode_t mode) {
+    int fd = call_real_openat(dirfd, path, flags, mode);
+    if (fd < 0 && errno == ENOENT) {
+        char alt[64];
+        const char *fb = hvgr_dri_fallback_path(path, alt, sizeof(alt));
+        if (fb) {
+            int alt_fd = call_real_openat(dirfd, fb, flags, mode);
+            if (alt_fd >= 0) {
+                if (maleoon_debug_enabled()) {
+                    fprintf(stderr, "[MALEOON-BRIDGE] open(%s) ENOENT -> %s fd=%d\n", path, fb, alt_fd);
+                }
+                return alt_fd;
+            }
+            errno = ENOENT;
+        }
+    }
+    return fd;
+}
+
+static inline int open_flags_need_mode(int flags) {
+#ifdef O_TMPFILE
+    return (flags & O_CREAT) != 0 || (flags & O_TMPFILE) == O_TMPFILE;
+#else
+    return (flags & O_CREAT) != 0;
+#endif
+}
+
+__attribute__((visibility("default")))
+int open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (open_flags_need_mode(flags)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, unsigned int);
+        va_end(ap);
+    }
+    return hvgr_openat_impl(AT_FDCWD, path, flags, mode);
+}
+
+__attribute__((visibility("default")))
+int open64(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (open_flags_need_mode(flags)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, unsigned int);
+        va_end(ap);
+    }
+    return hvgr_openat_impl(AT_FDCWD, path, flags, mode);
+}
+
+__attribute__((visibility("default")))
+int openat(int dirfd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (open_flags_need_mode(flags)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, unsigned int);
+        va_end(ap);
+    }
+    return hvgr_openat_impl(dirfd, path, flags, mode);
+}
+
+__attribute__((visibility("default")))
+int openat64(int dirfd, const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (open_flags_need_mode(flags)) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, unsigned int);
+        va_end(ap);
+    }
+    return hvgr_openat_impl(dirfd, path, flags, mode);
+}
+
+__attribute__((visibility("default")))
+int access(const char *path, int mode) {
+    int r = call_real_faccessat(AT_FDCWD, path, mode, 0);
+    if (r < 0 && errno == ENOENT) {
+        char alt[64];
+        const char *fb = hvgr_dri_fallback_path(path, alt, sizeof(alt));
+        if (fb) {
+            if (call_real_faccessat(AT_FDCWD, fb, mode, 0) == 0) return 0;
+            errno = ENOENT;
+        }
+    }
+    return r;
+}
+
+__attribute__((visibility("default")))
+int faccessat(int dirfd, const char *path, int mode, int flags) {
+    int r = call_real_faccessat(dirfd, path, mode, flags);
+    if (r < 0 && errno == ENOENT) {
+        char alt[64];
+        const char *fb = hvgr_dri_fallback_path(path, alt, sizeof(alt));
+        if (fb) {
+            if (call_real_faccessat(dirfd, fb, mode, flags) == 0) return 0;
+            errno = ENOENT;
+        }
+    }
+    return r;
+}
+
+__attribute__((visibility("default")))
+char *realpath(const char *path, char *resolved_path) {
+    static char *(*real_fn)(const char *, char *) = NULL;
+    char *(*fn)(const char *, char *) = __atomic_load_n(&real_fn, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (char *(*)(const char *, char *))dlsym(RTLD_NEXT, "realpath");
+        if (fn) __atomic_store_n(&real_fn, fn, __ATOMIC_RELEASE);
+    }
+    if (!fn) {
+        errno = ENOSYS;
+        return NULL;
+    }
+    char *r = fn(path, resolved_path);
+    if (!r && errno == ENOENT) {
+        char alt[64];
+        const char *fb = hvgr_dri_fallback_path(path, alt, sizeof(alt));
+        if (fb) {
+            r = fn(fb, resolved_path);
+            if (r) {
+                if (maleoon_debug_enabled()) {
+                    fprintf(stderr, "[MALEOON-BRIDGE] realpath(%s) ENOENT -> %s\n", path, r);
+                }
+                return r;
+            }
+            errno = ENOENT;
+        }
     }
     return r;
 }

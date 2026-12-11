@@ -21,12 +21,12 @@ BRIDGE_SANDBOX_PATH="/usr/lib/aarch64-linux-gnu/GL/host/lib/libmaleoon_wl_bridge
 STATE_DIR="${MALEOON_STATE_DIR:-/var/lib/maleoon910-wayland-compat}"
 STAMP_FILE="${STATE_DIR}/flatpak-gl.stamp"
 FP_SYS_DIR="${FLATPAK_SYSTEM_DIR:-/var/lib/flatpak}"
-SCHEMA_VERSION="1.2.4"
+SCHEMA_VERSION="1.3.1"
 
 ACTION="install"
 FORCE=0
 RPM_HOOK=0
-ENABLE_DEVICE_ALL=1
+ENABLE_DEVICE_ALL=0
 ENABLE_GLOBAL_OVERRIDE=1
 LIBDIR_ARG="${MALEOON_LIBDIR:-}"
 APP_IDS=()
@@ -49,7 +49,8 @@ usage() {
 选项:
   --libdir <dir>        指定宿主机库目录（默认自动探测 /usr/lib64 或 /usr/lib/aarch64-linux-gnu）
   --force               忽略版本指纹与 chroot 检测，强制重新同步
-  --no-device-all       不自动设置 --device=all（仅配置 LD_PRELOAD）
+  --device-all          额外写入 --device=all（默认不再需要，已通过 /dev/dri/hvgr0 硬链接配合标准 --device=dri 透传）
+  --no-device-all       显式关闭 --device=all（当前默认行为，保留兼容）
   --no-global-override  仅安装 GL 扩展，不写入全局 /var/lib/flatpak/overrides/global
   --app <app-id>        仅对指定 Flatpak 应用配置/移除 override（可多次指定，隐含不改全局）
   --rpm-hook            供 RPM/DEB/systemd 钩子调用（离线/未装 flatpak 时安全跳过并返回 0）
@@ -64,6 +65,7 @@ while [ $# -gt 0 ]; do
         check-fresh) ACTION="check-fresh"; shift ;;
         --libdir) LIBDIR_ARG="$2"; shift 2 ;;
         --force) FORCE=1; shift ;;
+        --device-all) ENABLE_DEVICE_ALL=1; shift ;;
         --no-device-all) ENABLE_DEVICE_ALL=0; shift ;;
         --no-global-override) ENABLE_GLOBAL_OVERRIDE=0; shift ;;
         --app) APP_IDS+=("$2"); ENABLE_GLOBAL_OVERRIDE=0; shift 2 ;;
@@ -154,11 +156,61 @@ cleanup_override_file() {
     fi
 }
 
+strip_device_all_override() {
+    local ov="$1"
+    [ -f "$ov" ] || return 0
+    grep -qE '^devices=([^;]*;)*all(;|$)' "$ov" 2>/dev/null || return 0
+
+    local tmp
+    tmp="$(mktemp)"
+    awk '
+        /^\[/ {
+            if (sec != "" && buf != "") {
+                printf "%s\n%s", sec, buf
+            }
+            sec = $0
+            buf = ""
+            next
+        }
+        /^devices=/ {
+            val = substr($0, 9)
+            n = split(val, parts, ";")
+            out = ""
+            for (i = 1; i <= n; i++) {
+                if (parts[i] != "" && parts[i] != "all") {
+                    out = out parts[i] ";"
+                }
+            }
+            if (out != "") {
+                buf = buf "devices=" out "\n"
+            }
+            next
+        }
+        /^[[:space:]]*$/ { next }
+        { buf = buf $0 "\n" }
+        END {
+            if (sec != "" && buf != "") {
+                printf "%s\n%s", sec, buf
+            }
+        }
+    ' "$ov" > "$tmp"
+
+    if [ -s "$tmp" ]; then
+        mv "$tmp" "$ov"
+        chmod 644 "$ov"
+    else
+        rm -f "$tmp" "$ov"
+    fi
+}
+
 apply_override() {
     local target="${1:-}"
+    local ov_file="${FP_SYS_DIR}/overrides/${target:-global}"
     local args=(--system "--env=LD_PRELOAD=${BRIDGE_SANDBOX_PATH}")
     if [ "$ENABLE_DEVICE_ALL" -eq 1 ]; then
         args+=(--device=all)
+    else
+        strip_device_all_override "$ov_file"
     fi
     if [ -n "$target" ]; then
         flatpak override "${args[@]}" "$target"
@@ -353,6 +405,11 @@ EOF
         printf '%s\n' "$fp" > "$STAMP_FILE"
     fi
 
+    if [ -e /dev/hvgr0 ] && [ ! -e /dev/dri/hvgr0 ]; then
+        mkdir -p /dev/dri 2>/dev/null || true
+        ln -f /dev/hvgr0 /dev/dri/hvgr0 2>/dev/null || true
+    fi
+
     if [ "${#APP_IDS[@]}" -gt 0 ]; then
         local app
         for app in "${APP_IDS[@]}"; do
@@ -361,7 +418,8 @@ EOF
         done
     elif [ "$ENABLE_GLOBAL_OVERRIDE" -eq 1 ]; then
         if [ "$need_ext" -eq 1 ] || [ "$FORCE" -eq 1 ] || \
-           ! grep -qF "LD_PRELOAD=${BRIDGE_SANDBOX_PATH}" "${FP_SYS_DIR}/overrides/global" 2>/dev/null; then
+           ! grep -qF "LD_PRELOAD=${BRIDGE_SANDBOX_PATH}" "${FP_SYS_DIR}/overrides/global" 2>/dev/null || \
+           ( [ "$ENABLE_DEVICE_ALL" -eq 0 ] && grep -qE '^devices=([^;]*;)*all(;|$)' "${FP_SYS_DIR}/overrides/global" 2>/dev/null ); then
             apply_override ""
         fi
     fi

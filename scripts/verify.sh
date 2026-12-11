@@ -35,6 +35,11 @@ if [ -e /dev/hvgr0 ]; then
     else
         fail "/dev/hvgr0 exists but is not read/write for current user ($(ls -l /dev/hvgr0))"
     fi
+    if [ -e /dev/dri/hvgr0 ] && [ -r /dev/dri/hvgr0 ] && [ -w /dev/dri/hvgr0 ]; then
+        pass "/dev/dri/hvgr0 present and read/write accessible (Flatpak --device=dri passthrough)"
+    else
+        warn "/dev/dri/hvgr0 missing (reload udev rules or run sudo udevadm trigger --subsystem-match=misc)"
+    fi
 else
     fail "/dev/hvgr0 missing (Kirin 9000C vendor kernel required)"
 fi
@@ -221,9 +226,12 @@ if command -v flatpak >/dev/null 2>&1; then
         warn "Flatpak GL extension not synced yet (run: sudo /usr/libexec/maleoon910-sync-flatpak-gl install)"
     fi
     if [ -f /var/lib/flatpak/overrides/global ] && \
-       grep -qF 'LD_PRELOAD=/usr/lib/aarch64-linux-gnu/GL/host/lib/libmaleoon_wl_bridge.so' /var/lib/flatpak/overrides/global 2>/dev/null && \
-       grep -qE '^devices=([^;]*;)*all(;|$)' /var/lib/flatpak/overrides/global 2>/dev/null; then
-        pass "Flatpak global override configured (--device=all + Wayland bridge LD_PRELOAD)"
+       grep -qF 'LD_PRELOAD=/usr/lib/aarch64-linux-gnu/GL/host/lib/libmaleoon_wl_bridge.so' /var/lib/flatpak/overrides/global 2>/dev/null; then
+        if grep -qE '^devices=([^;]*;)*all(;|$)' /var/lib/flatpak/overrides/global 2>/dev/null; then
+            warn "Flatpak global override still contains legacy --device=all (run: sudo /usr/libexec/maleoon910-sync-flatpak-gl install)"
+        else
+            pass "Flatpak global override configured (Wayland bridge LD_PRELOAD, zero --device=all)"
+        fi
     elif grep -qsF 'LD_PRELOAD=/usr/lib/aarch64-linux-gnu/GL/host/lib/libmaleoon_wl_bridge.so' /var/lib/flatpak/overrides/* 2>/dev/null; then
         pass "Flatpak per-app override configured (Wayland bridge LD_PRELOAD)"
     else

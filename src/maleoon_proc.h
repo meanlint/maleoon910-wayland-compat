@@ -26,10 +26,15 @@ static inline int maleoon_has_hvgr(void) {
     static int cached = -1;
     int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
     if (v < 0) {
-        v = (access("/dev/hvgr0", F_OK) == 0) ? 1 : 0;
+        v = (access("/dev/hvgr0", F_OK) == 0 || access("/dev/dri/hvgr0", F_OK) == 0) ? 1 : 0;
         __atomic_store_n(&cached, v, __ATOMIC_RELAXED);
     }
     return v;
+}
+
+static inline int maleoon_has_hvgr_rw(void) {
+    return (access("/dev/hvgr0", R_OK | W_OK) == 0 ||
+            access("/dev/dri/hvgr0", R_OK | W_OK) == 0);
 }
 
 static inline int maleoon_debug_enabled(void) {

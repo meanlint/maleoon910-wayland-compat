@@ -540,7 +540,7 @@ static EGLDisplay m_getPlatformDisplay(EGLenum platform, void *nativeDisplay, co
         }
         return EGL_NO_DISPLAY;
     }
-    if (access("/dev/hvgr0", R_OK | W_OK) != 0) {
+    if (!maleoon_has_hvgr_rw()) {
         return EGL_NO_DISPLAY;
     }
     if (platform == EGL_PLATFORM_X11_KHR || platform == EGL_PLATFORM_XCB_EXT ||
@@ -881,7 +881,7 @@ static EGLBoolean m_eglQueryDisplayAttribEXT(EGLDisplay dpy, EGLint attribute, E
 
 static EGLBoolean m_eglQueryDevicesEXT(EGLint max_devices, EGLDeviceEXT *devices, EGLint *num_devices) {
     if (!num_devices) return EGL_FALSE;
-    if (maleoon_is_xserver_process() || access("/dev/hvgr0", R_OK | W_OK) != 0) {
+    if (maleoon_is_xserver_process() || !maleoon_has_hvgr_rw()) {
         *num_devices = 0;
         return EGL_TRUE;
     }

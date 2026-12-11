@@ -519,7 +519,7 @@ static struct gbm_device *m_create_device(int fd, uint32_t gbm_backend_version) 
         }
         return NULL;
     }
-    if (access("/dev/hvgr0", R_OK | W_OK) != 0) return NULL;
+    if (!maleoon_has_hvgr_rw()) return NULL;
     const struct hisi_gbm_api *api = gbm_api();
     if (!api->gbm_create_device) return NULL;
 

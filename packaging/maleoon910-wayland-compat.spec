@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.3.0
+Version:        1.3.1
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -149,6 +149,9 @@ fi
 
 %postun
 /sbin/ldconfig
+if [ "$1" -eq 0 ]; then
+    rm -f /dev/dri/hvgr* 2>/dev/null || true
+fi
 # Preserve KWIN_DRM_USE_MODIFIERS=0 on full uninstall on Kirin 9000C so falling
 # back to stock Mesa KDE Plasma 6 Wayland does not black-screen.
 if [ "$1" -eq 0 ] && [ -e /dev/hvgr0 ] && [ ! -f /etc/environment.d/90-kwin-hisi-drm.conf ]; then
@@ -191,6 +194,11 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.3.1-1
+- Eliminate global Flatpak --device=all override by hardlinking /dev/hvgr* to /dev/dri/hvgr* in 99-hvgr-maleoon.rules (same devtmpfs inode) and adding transparent /dev/hvgr* -> /dev/dri/hvgr* fallback for open/open64/openat/openat64/access/faccessat/realpath in libmaleoon_wl_bridge.so (plus maleoon_has_hvgr / maleoon_has_hvgr_rw in GLVND EGL & GBM).
+- Flatpak apps now obtain full Maleoon 910 EGL/GLES 3.2 & Vulkan 1.2 hardware acceleration via standard --device=dri while preserving device sandbox isolation (preventing /dev/disk/by-uuid leakage that caused WPS 365 14-30s startup hangs on zram0 UUID changes).
+- sync-flatpak-gl.sh defaults to zero --device=all, strips legacy devices=all; from /var/lib/flatpak/overrides/global on upgrade, and cleans /dev/dri/hvgr* on full uninstall.
+
 * Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.3.0-1
 - Full codebase performance, generality, upgrade-safety & modularity refactoring:
   - Eliminate hot-path per-call dlsym() lookups across libmaleoon_wl_bridge.so, hisi-dpu_gbm.so, and libEGL_maleoon910.so.0 via pthread_once()-cached function pointer tables.

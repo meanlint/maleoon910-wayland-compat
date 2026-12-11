@@ -67,6 +67,10 @@ rm -f \
     "${TARGET}/etc/udev/rules.d/99-hvgr-maleoon.rules" \
     "${TARGET}/etc/ld.so.conf.d/99-maleoon910.conf"
 
+if [ -z "$TARGET" ]; then
+    rm -f /dev/dri/hvgr* 2>/dev/null || true
+fi
+
 if ! maleoon_dpkg_owned_by_other /etc/vulkan/icd.d/maleoon_vulkan.json "$TARGET"; then
     rm -f "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json"
 fi

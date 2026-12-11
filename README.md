@@ -13,7 +13,7 @@
 
 ---
 
-## 工作原理（v1.3.0 原生插件 + Flatpak GL 扩展架构）
+## 工作原理（v1.3.1 原生插件 + Flatpak GL 扩展架构）
 
 华为 Maleoon 910 的原厂闭源用户态驱动（`libGFX_hisi.so.0.8.0` / `libhvgr.so`）最初面向旧版 Wayland/UKUI 环境构建。本项目彻底放弃了容易与 Mesa/GLX 冲突的 `LD_LIBRARY_PATH` 覆盖，改用 Linux 标准图形插件接口与标准 Flatpak GL 扩展无缝接入系统图形栈：
 
@@ -35,7 +35,8 @@
 4. **类 NVIDIA 标准 Flatpak GL 扩展（`scripts/sync-flatpak-gl.sh` → `runtime/org.freedesktop.Platform.GL.host/aarch64/1.4`）**
    - 利用上游 Flatpak 内置的 `active-gl-driver = ["default", "host"]` 自动发现机制，本地就地打包并安装标准扩展 `org.freedesktop.Platform.GL.host//1.4`，**无需设置 `FLATPAK_GL_DRIVERS`**，所有 Freedesktop / GNOME / KDE Runtime 自动合并 `glvnd/egl_vendor.d`、`lib/gbm` 与 `vulkan/icd.d`。
    - `libEGL_maleoon910.so.0` 与 `hisi-dpu_gbm.so` 内置宿主机绝对路径 → `$ORIGIN` / `$ORIGIN/..` soname 双模式 `dlopen` 回退，同一份插件二进制同时服务宿主机与 Flatpak 沙箱。
-   - RPM `%posttrans` / `%filetriggerin`、DEB `postinst` / `triggers` 与 systemd 开机服务（`maleoon910-flatpak-gl.service`，每次开机轻量核对 6 个核心库指纹并在驱动变更时自动刷新）共同维护扩展生命周期；默认开启系统级 `flatpak override --system`（`--device=all` 与沙箱内 `libmaleoon_wl_bridge.so`）以便桌面应用开箱即用，也支持 `--no-global-override` / `--app <app-id>` 按应用精准注入（注：全局模式下极少数不挂载 GL 扩展的纯 CLI Flatpak Runtime 会由 `ld.so` 打印一条无害的预加载告警）。
+   - **零 `--device=all` 安全透传**：通过 `99-hvgr-maleoon.rules` 在同属 `devtmpfs` 的 `/dev/dri/hvgr0` 建立指向 `/dev/hvgr0` 的同 inode 硬链接，配合 `libmaleoon_wl_bridge.so` 对 `/dev/hvgr* → /dev/dri/hvgr*` 的透明回退，Flatpak 应用只需标准 `--device=dri` 即可使用 Maleoon 910 硬件加速，**不再需要全局 `--device=all`**（完整保留设备沙盒隔离，避免宿主 `/dev/disk/by-uuid`、硬盘、USB 等设备泄露进沙盒，也根除了 Flatpak 版 WPS 365 因读取 `zram0` 随机 UUID 导致每次重启后启动卡顿十几秒的问题）。
+   - RPM `%posttrans` / `%filetriggerin`、DEB `postinst` / `triggers` 与 systemd 开机服务（`maleoon910-flatpak-gl.service`，每次开机轻量核对 6 个核心库指纹并在驱动变更时自动刷新）共同维护扩展生命周期；默认开启系统级 `flatpak override --system`（仅注入沙箱内 `libmaleoon_wl_bridge.so`，升级时自动清理旧版残留的全局 `devices=all;`）以便桌面应用开箱即用，也支持 `--no-global-override` / `--app <app-id>` 按应用精准注入（注：全局模式下极少数不挂载 GL 扩展的纯 CLI Flatpak Runtime 会由 `ld.so` 打印一条无害的预加载告警）。
 5. **KWin / `hisi-dpu` / 虚拟键盘 / Xwayland 最小化配置（`config/`）**
    - **`KWIN_DRM_USE_MODIFIERS=0`（以及 KWin ≤ 6.3 专用精准 AMS 垫片 `libmaleoon_kwin_drm_shim.so`）**：解决 `hisi-dpu` 内核驱动声明 `ADDFB2_MODIFIERS=1` 但平面 `IN_FORMATS` blob 仅含 0 个 modifier 导致的 KWin 6 黑屏问题。KWin ≥ 6.4（如 Fedora 45 Plasma 6.8）直接通过 `KWIN_DRM_USE_MODIFIERS=0` 满血运行 Atomic Mode Setting 且完整保留 `cap_sys_nice+ep`；针对 KWin ≤ 6.3（如 Debian 13 Plasma 6.3.6）的 `DrmPlane::init()` 忽略 `KWIN_DRM_USE_MODIFIERS=0` 缺陷，安装脚本 / DEB 会自动仅对 `kwin_wayland` 预加载极简 `libmaleoon_kwin_drm_shim.so`（通过 `DRM_IOCTL_VERSION` 仅对 `hisi`/`kirin` DRM 节点拦截 `DRM_CAP_ADDFB2_MODIFIERS -> 0`、不误伤副卡，且在进入 `kwin_wayland` 时由库构造函数自动从 `LD_PRELOAD` 剔除自身、零子进程泄漏），使 KWin ≤ 6.3 同样运行在完整的 **Atomic Mode Setting** 下，彻底消除传统 KMS（`KWIN_DRM_NO_AMS=1`）下的光标闪烁与显示不全，并通过 `dpkg` 触发器在 `kwin-wayland` 升级至 ≥ 6.4 后自动撤除垫片并恢复 `/usr/bin/kwin_wayland` 的 `cap_sys_nice+ep`。
    - **KWin ≥ 6.4 刷新率自适应提交裕量（`src/maleoon_kwin_margin.c` → `/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin`）**：零依赖原生 C 生成器（< 1 ms 启动），解决 KWin 6.4+（如 Fedora 45 Plasma 6.8）`DrmCommitThread` 默认仅在 vblank 前 `1.0 ms` 提交原子翻页、超出华为 `hisi-dpu` 锁存窗口导致 60Hz 屏幕整机锁死在 `30 FPS` 的问题。每次会话启动时自动匹配当前已连接的物理 DRM 接口与 `~/.config/kwinoutputconfig.json`（新用户/登录界面自动回退探测 DRM 接口首选模式），按 `clamp(0.36 × 帧周期, 3000, 6000) μs` 动态计算 `KWIN_DRM_OVERRIDE_SAFETY_MARGIN`（60Hz → `6000 μs` 实测恢复满血 `60 FPS` / `99.74%` 命中率、75Hz → `4800 μs`、100Hz → `3600 μs`、120Hz+ → `3000 μs`），兼顾满帧与高刷屏渲染余量，支持 Plasma 6.4+ 及未来 Plasma 7+，自动尊重用户手动覆盖、对 KWin ≤ 6.3 无侵入。
@@ -162,7 +163,7 @@ vulkaninfo --summary
   ```bash
   /usr/libexec/maleoon910-sync-flatpak-gl status
   sudo /usr/libexec/maleoon910-sync-flatpak-gl install --force
-  # 若不希望全局注入 LD_PRELOAD 或全局放行 --device=all，可改为按应用精准配置：
+  # 若不希望全局注入 LD_PRELOAD，可改为按应用精准配置：
   sudo /usr/libexec/maleoon910-sync-flatpak-gl uninstall
   sudo /usr/libexec/maleoon910-sync-flatpak-gl install --no-global-override --app com.github.tchx84.Flatseal
   ```
