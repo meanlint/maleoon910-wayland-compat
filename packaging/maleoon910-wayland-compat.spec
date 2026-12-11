@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.8
+Version:        1.2.9
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -63,6 +63,7 @@ install -Dm644 config/glvnd/egl_vendor.d/10_maleoon910.json %{buildroot}/usr/sha
 
 install -Dm755 build/libmaleoon_wl_shim.so %{buildroot}/usr/lib64/maleoon910-gles/libmaleoon_wl_shim.so
 install -Dm755 build/libmaleoon_wl_bridge.so %{buildroot}/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so
+install -Dm755 build/libmaleoon_kwin_drm_shim.so %{buildroot}/usr/lib64/maleoon910-gles/libmaleoon_kwin_drm_shim.so
 cp -a --no-preserve=ownership src/*.c src/*.h Makefile %{buildroot}/usr/lib64/maleoon910-gles/src/
 
 for d in environment.d ld.so.conf.d profile.d systemd udev vulkan xdg; do
@@ -154,6 +155,13 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.2.9-1
+- Enable full Atomic Mode Setting (AMS) on KWin <= 6.3 (e.g. Debian 13 Plasma 6.3.6), fixing legacy-KMS cursor flickering/clipping:
+  - Add tiny src/maleoon_kwin_drm_shim.c (libmaleoon_kwin_drm_shim.so) that overrides drmGetCap(DRM_CAP_ADDFB2_MODIFIERS) -> 0 exclusively for kwin_wayland, letting KWin <= 6.3 take its standard non-modifier DrmPlane fallback while keeping full AMS instead of falling back to KWIN_DRM_NO_AMS=1.
+  - Add /usr/bin/kwin_wayland dpkg trigger in scripts/build-deb.sh so kwin-wayland package updates automatically maintain the AMS shim on KWin <= 6.3 and cleanly restore cap_sys_nice+ep when upgraded to KWin >= 6.4.
+  - Preserve fallback KWIN_DRM_NO_AMS=1 on uninstall (remove, cleared on purge) for KWin <= 6.3 so falling back to stock Mesa never black-screens.
+  - KWin >= 6.4 (Fedora 45 Plasma 6.8) remains completely untouched and keeps native cap_sys_nice+ep with zero LD_PRELOAD in kwin_wayland.
+
 * Thu Dec 10 2026 maleoon910-wayland-compat contributors - 1.2.8-1
 - Real-hardware verified Debian 13 (Trixie, aarch64) + KDE Plasma 6.3.6 Wayland support:
   - Defer X server processes (X, Xorg, Xorg.bin, Xwayland, Xephyr, Xvfb, Xnest) back to Mesa in hisi-dpu_gbm.so and libEGL_maleoon910.so.0 (overridable via MALEOON_ALLOW_XSERVER=1) so upstream Xorg glamor cleanly rejects llvmpipe and falls back to ShadowFB instead of aborting with "modeset(0): Failed to create pixmap / failed to create screen resources" (fixing SDDM/LightDM/GDM on X11 and Xwayland across distros).

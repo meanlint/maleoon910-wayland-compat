@@ -54,6 +54,7 @@ rm -f \
     "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh" \
     "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/10-maleoon910.conf" \
     "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf" \
+    "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf" \
     "${TARGET}/etc/systemd/user/plasma-login-kwin_wayland.service.d/10-maleoon910.conf" \
     "${TARGET}/etc/systemd/user/plasma-login.service.d/10-maleoon910.conf" \
     "${TARGET}/etc/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf" \
@@ -61,13 +62,41 @@ rm -f \
     "${TARGET}/etc/vulkan/icd.d/maleoon_vulkan.json" \
     "${TARGET}/etc/ld.so.conf.d/99-maleoon910.conf"
 
+# Restore kwin_wayland cap_sys_nice+ep if stripped for KWin <= 6.3 AMS shim
+if [ -x "${TARGET}/usr/bin/kwin_wayland" ] && command -v setcap >/dev/null 2>&1; then
+    if [ -z "$(getcap "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true)" ]; then
+        setcap cap_sys_nice+ep "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true
+    fi
+fi
+
 if [ "$PURGE" -eq 1 ]; then
     rm -f \
         "${TARGET}/etc/environment.d/90-kwin-hisi-drm.conf" \
         "${TARGET}/etc/environment.d/91-kwin-hisi-drm-no-ams.conf" \
         "${TARGET}/etc/profile.d/kwin-hisi-drm.sh"
 else
-    echo "提示: 已保留 KWIN_DRM_USE_MODIFIERS=0（及 KWin <= 6.3 下的 KWIN_DRM_NO_AMS=1）配置，"
+    # If KWin <= 6.3 is installed, write fallback KWIN_DRM_NO_AMS=1 so stock Mesa Wayland still boots after removing our shim
+    for _kwin_lib in \
+        "${TARGET}/usr/lib/aarch64-linux-gnu"/libkwin.so.6.* \
+        "${TARGET}/usr/lib64"/libkwin.so.6.* \
+        "${TARGET}/usr/lib"/libkwin.so.6.*; do
+        if [ -f "$_kwin_lib" ] && [ ! -L "$_kwin_lib" ]; then
+            _kv="${_kwin_lib##*libkwin.so.}"
+            _kmaj="${_kv%%.*}"
+            _krest="${_kv#*.}"
+            _kmin="${_krest%%.*}"
+            if [ "$_kmaj" -eq 6 ] 2>/dev/null && [ "$_kmin" -le 3 ] 2>/dev/null; then
+                mkdir -p "${TARGET}/etc/environment.d"
+                cat > "${TARGET}/etc/environment.d/91-kwin-hisi-drm-no-ams.conf" <<'CONF'
+# Preserved on uninstall for KWin <= 6.3 on Kirin 9000C (hisi-dpu) so stock Mesa
+# KDE Wayland still boots without libmaleoon_kwin_drm_shim.so (use --purge to remove).
+KWIN_DRM_NO_AMS=1
+CONF
+            fi
+            break
+        fi
+    done
+    echo "提示: 已保留 KWIN_DRM_USE_MODIFIERS=0（及 KWin <= 6.3 下的 KWIN_DRM_NO_AMS=1 回退配置），"
     echo "      避免麒麟 9000C 原厂 hisi-dpu 内核退回开源 Mesa 后 KWin 6 Wayland 黑屏（如需彻底删除请追加 --purge）。"
 fi
 rmdir \

@@ -102,6 +102,7 @@ rm -f "${TARGET}${LIBDIR}/maleoon910-gles/libEGL.so.1" \
       "${TARGET}${LIBDIR}/maleoon910-gles/libwayland-egl.so.1"
 install -Dm755 "$REPO_DIR/build/libmaleoon_wl_shim.so" "${TARGET}${LIBDIR}/maleoon910-gles/libmaleoon_wl_shim.so"
 install -Dm755 "$REPO_DIR/build/libmaleoon_wl_bridge.so" "${TARGET}${LIBDIR}/maleoon910-gles/libmaleoon_wl_bridge.so"
+install -Dm755 "$REPO_DIR/build/libmaleoon_kwin_drm_shim.so" "${TARGET}${LIBDIR}/maleoon910-gles/libmaleoon_kwin_drm_shim.so"
 cp -a --no-preserve=ownership "$REPO_DIR/src/"*.c "$REPO_DIR/src/"*.h "$REPO_DIR/Makefile" "${TARGET}${LIBDIR}/maleoon910-gles/src/"
 
 echo "[4/5] 安装 Vulkan ICD、udev 规则、Flatpak GL 同步工具与 KDE Plasma Wayland 配置..."
@@ -121,10 +122,12 @@ if [ "$LIBDIR" != "/usr/lib64" ]; then
 fi
 chmod 755 "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh"
 
-# Auto-enable KWIN_DRM_NO_AMS=1 on KWin <= 6.3 (e.g. Debian 13 Plasma 6.3.6),
-# where DrmPlane::init() ignores KWIN_DRM_USE_MODIFIERS=0 and parses Kirin 9000C's
-# 0-modifier IN_FORMATS blob into an empty format map.
-KWIN_NEEDS_NO_AMS=0
+# On KWin <= 6.3 (e.g. Debian 13 Plasma 6.3.6), DrmGpu::DrmGpu() ignores
+# KWIN_DRM_USE_MODIFIERS=0 and DrmPlane::init() parses Kirin 9000C's 0-modifier
+# IN_FORMATS blob into an empty format map. Preload libmaleoon_kwin_drm_shim.so
+# exclusively into kwin_wayland (overriding DRM_CAP_ADDFB2_MODIFIERS -> 0) so
+# KWin <= 6.3 runs full Atomic Mode Setting without legacy-KMS cursor flicker.
+KWIN_NEEDS_AMS_SHIM=0
 for _kwin_lib in \
     "${TARGET}/usr/lib/aarch64-linux-gnu"/libkwin.so.6.* \
     "${TARGET}/usr/lib64"/libkwin.so.6.* \
@@ -135,31 +138,25 @@ for _kwin_lib in \
         _kwin_rest="${_kwin_ver#*.}"
         _kwin_min="${_kwin_rest%%.*}"
         if [ "$_kwin_maj" -eq 6 ] 2>/dev/null && [ "$_kwin_min" -le 3 ] 2>/dev/null; then
-            KWIN_NEEDS_NO_AMS=1
+            KWIN_NEEDS_AMS_SHIM=1
         fi
         break
     fi
 done
-if [ "$KWIN_NEEDS_NO_AMS" -eq 1 ]; then
-    echo "      检测到 KWin <= 6.3，自动启用 KWIN_DRM_NO_AMS=1 与 KWIN_FORCE_SW_CURSOR=1（绕过 hisi-dpu 零 modifier IN_FORMATS 与传统 KMS 光标闪烁）..."
-    cat > "${TARGET}/etc/environment.d/91-kwin-hisi-drm-no-ams.conf" <<'CONF'
-# Auto-generated for KWin <= 6.3 on Kirin 9000C (hisi-dpu):
-# 1) DrmPlane::init() ignores KWIN_DRM_USE_MODIFIERS=0 and gets 0 formats from
-#    hisi-dpu's 0-modifier IN_FORMATS blob; legacy KMS bypasses DrmPlane IN_FORMATS.
-# 2) hisi-dpu has no DRM cursor plane; under legacy KMS KWin still attempts
-#    drmModeSetCursor/MoveCursor causing cursor flicker/clipping. Force GLES SW
-#    cursor (matching KWin >= 6.4 AMS behavior on hisi-dpu).
-KWIN_DRM_NO_AMS=1
-KWIN_FORCE_SW_CURSOR=1
-CONF
-    cat > "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf" <<'CONF'
+rm -f "${TARGET}/etc/environment.d/91-kwin-hisi-drm-no-ams.conf" \
+      "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf"
+if [ "$KWIN_NEEDS_AMS_SHIM" -eq 1 ]; then
+    echo "      检测到 KWin <= 6.3，启用 libmaleoon_kwin_drm_shim.so 以开启完整 Atomic Mode Setting..."
+    cat > "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf" <<CONF
 [Service]
-Environment="KWIN_DRM_NO_AMS=1"
-Environment="KWIN_FORCE_SW_CURSOR=1"
+# Clear UnsetEnvironment=LD_PRELOAD from 10-maleoon910.conf so ONLY the tiny
+# kwin_wayland DRM capability shim is preloaded (enabling full Atomic Mode
+# Setting on KWin <= 6.3 instead of KWIN_DRM_NO_AMS=1 legacy KMS).
+UnsetEnvironment=
+Environment="LD_PRELOAD=${LIBDIR}/maleoon910-gles/libmaleoon_kwin_drm_shim.so"
 CONF
 else
-    rm -f "${TARGET}/etc/environment.d/91-kwin-hisi-drm-no-ams.conf" \
-          "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf"
+    rm -f "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf"
 fi
 install -Dm755 "$REPO_DIR/scripts/verify.sh" "${TARGET}/usr/bin/maleoon910-verify"
 install -Dm755 "$REPO_DIR/scripts/sync-flatpak-gl.sh" "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl"
@@ -171,7 +168,7 @@ ln -sf /usr/lib/systemd/system/maleoon910-flatpak-gl.service \
     "${TARGET}/etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service"
 rm -f "${TARGET}/var/lib/maleoon910-wayland-compat/flatpak-gl.stamp"
 
-echo "[5/5] 刷新动态库缓存、udev 规则、恢复 kwin_wayland 能力位并同步 Flatpak GL 扩展..."
+echo "[5/5] 刷新动态库缓存、udev 规则、处理 kwin_wayland 能力位并同步 Flatpak GL 扩展..."
 if [ -z "$TARGET" ]; then
     ldconfig
     if command -v udevadm >/dev/null 2>&1; then
@@ -179,7 +176,9 @@ if [ -z "$TARGET" ]; then
         udevadm trigger --subsystem-match=misc --subsystem-match=drm 2>/dev/null || true
     fi
     if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
-        if [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
+        if [ "$KWIN_NEEDS_AMS_SHIM" -eq 1 ]; then
+            setcap -r /usr/bin/kwin_wayland 2>/dev/null || true
+        elif [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
             setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
         fi
     fi
@@ -187,7 +186,9 @@ if [ -z "$TARGET" ]; then
 else
     chroot "$TARGET" /sbin/ldconfig 2>/dev/null || true
     if [ -x "${TARGET}/usr/bin/kwin_wayland" ] && command -v setcap >/dev/null 2>&1; then
-        if [ -z "$(getcap "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true)" ]; then
+        if [ "$KWIN_NEEDS_AMS_SHIM" -eq 1 ]; then
+            setcap -r "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true
+        elif [ -z "$(getcap "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true)" ]; then
             setcap cap_sys_nice+ep "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true
         fi
     fi
@@ -195,6 +196,6 @@ else
 fi
 
 echo ""
-echo "安装完成（v1.2.8 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
+echo "安装完成（v1.2.9 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
 echo "重新登录或重启进入 KDE Plasma (Wayland) 即可生效。"
 echo "验证命令: maleoon910-verify"

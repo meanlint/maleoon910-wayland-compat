@@ -75,6 +75,7 @@ install -Dm644 "$SRC_STAGE/config/glvnd/egl_vendor.d/10_maleoon910.json" "${PKG_
 
 install -Dm755 "$SRC_STAGE/build/libmaleoon_wl_shim.so" "${PKG_ROOT}${LIBDIR}/maleoon910-gles/libmaleoon_wl_shim.so"
 install -Dm755 "$SRC_STAGE/build/libmaleoon_wl_bridge.so" "${PKG_ROOT}${LIBDIR}/maleoon910-gles/libmaleoon_wl_bridge.so"
+install -Dm755 "$SRC_STAGE/build/libmaleoon_kwin_drm_shim.so" "${PKG_ROOT}${LIBDIR}/maleoon910-gles/libmaleoon_kwin_drm_shim.so"
 cp -a --no-preserve=ownership "$SRC_STAGE/src/"*.c "$SRC_STAGE/src/"*.h "$SRC_STAGE/Makefile" "${PKG_ROOT}${LIBDIR}/maleoon910-gles/src/"
 
 for d in environment.d ld.so.conf.d profile.d systemd udev vulkan xdg; do
@@ -134,13 +135,56 @@ EOF
 
 cat > "$PKG_ROOT/DEBIAN/triggers" <<'EOF'
 interest-noawait /usr/bin/flatpak
+interest-noawait /usr/bin/kwin_wayland
 EOF
 
 cat > "$PKG_ROOT/DEBIAN/postinst" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
+configure_kwin_ams() {
+    local kwin_needs_ams_shim=0 lib ver maj rest min
+    for lib in /usr/lib/aarch64-linux-gnu/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/libkwin.so.6.*; do
+        if [ -f "$lib" ] && [ ! -L "$lib" ]; then
+            ver="${lib##*libkwin.so.}"
+            maj="${ver%%.*}"
+            rest="${ver#*.}"
+            min="${rest%%.*}"
+            if [ "$maj" -eq 6 ] 2>/dev/null && [ "$min" -le 3 ] 2>/dev/null; then
+                kwin_needs_ams_shim=1
+            fi
+            break
+        fi
+    done
+
+    rm -f /etc/environment.d/91-kwin-hisi-drm-no-ams.conf \
+          /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf
+
+    if [ "$kwin_needs_ams_shim" -eq 1 ]; then
+        mkdir -p /etc/systemd/user/plasma-kwin_wayland.service.d
+        cat > /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf <<'CONF'
+[Service]
+# Clear UnsetEnvironment=LD_PRELOAD from 10-maleoon910.conf so ONLY the tiny
+# kwin_wayland DRM capability shim is preloaded (enabling full Atomic Mode
+# Setting on KWin <= 6.3 instead of KWIN_DRM_NO_AMS=1 legacy KMS).
+UnsetEnvironment=
+Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/maleoon910-gles/libmaleoon_kwin_drm_shim.so"
+CONF
+        if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
+            setcap -r /usr/bin/kwin_wayland 2>/dev/null || true
+        fi
+    else
+        rm -f /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf
+        if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
+            if [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
+                setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
+            fi
+        fi
+    fi
+}
+
 if [ "${1:-}" = "triggered" ]; then
+    configure_kwin_ams
     if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
         /usr/libexec/maleoon910-sync-flatpak-gl install --rpm-hook || true
     fi
@@ -158,50 +202,7 @@ if command -v udevadm >/dev/null 2>&1; then
     udevadm trigger --subsystem-match=misc --subsystem-match=drm 2>/dev/null || true
 fi
 
-if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
-    if [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
-        setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
-    fi
-fi
-
-# KWin <= 6.3 (e.g. Debian 13 Plasma 6.3.6) ignores KWIN_DRM_USE_MODIFIERS=0 in
-# DrmPlane::init() and parses Kirin 9000C's 0-modifier IN_FORMATS blob into an
-# empty format map. Enable KWIN_DRM_NO_AMS=1 automatically on KWin <= 6.3.
-kwin_needs_no_ams=0
-for lib in /usr/lib/aarch64-linux-gnu/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/libkwin.so.6.*; do
-    if [ -f "$lib" ] && [ ! -L "$lib" ]; then
-        ver="${lib##*libkwin.so.}"
-        maj="${ver%%.*}"
-        rest="${ver#*.}"
-        min="${rest%%.*}"
-        if [ "$maj" -eq 6 ] 2>/dev/null && [ "$min" -le 3 ] 2>/dev/null; then
-            kwin_needs_no_ams=1
-        fi
-        break
-    fi
-done
-
-if [ "$kwin_needs_no_ams" -eq 1 ]; then
-    mkdir -p /etc/environment.d /etc/systemd/user/plasma-kwin_wayland.service.d
-    cat > /etc/environment.d/91-kwin-hisi-drm-no-ams.conf <<'CONF'
-# Auto-generated for KWin <= 6.3 on Kirin 9000C (hisi-dpu):
-# 1) DrmPlane::init() ignores KWIN_DRM_USE_MODIFIERS=0 and gets 0 formats from
-#    hisi-dpu's 0-modifier IN_FORMATS blob; legacy KMS bypasses DrmPlane IN_FORMATS.
-# 2) hisi-dpu has no DRM cursor plane; under legacy KMS KWin still attempts
-#    drmModeSetCursor/MoveCursor causing cursor flicker/clipping. Force GLES SW
-#    cursor (matching KWin >= 6.4 AMS behavior on hisi-dpu).
-KWIN_DRM_NO_AMS=1
-KWIN_FORCE_SW_CURSOR=1
-CONF
-    cat > /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf <<'CONF'
-[Service]
-Environment="KWIN_DRM_NO_AMS=1"
-Environment="KWIN_FORCE_SW_CURSOR=1"
-CONF
-else
-    rm -f /etc/environment.d/91-kwin-hisi-drm-no-ams.conf \
-          /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf
-fi
+configure_kwin_ams
 
 if command -v systemctl >/dev/null 2>&1; then
     systemctl enable maleoon910-flatpak-gl.service >/dev/null 2>&1 || true
@@ -225,7 +226,13 @@ if [ "${1:-}" = "remove" ]; then
         systemctl disable maleoon910-flatpak-gl.service >/dev/null 2>&1 || true
     fi
     rm -f /etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service
-    rm -f /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf
+    rm -f /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf \
+          /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf
+    if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
+        if [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
+            setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
+        fi
+    fi
     if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
         /usr/libexec/maleoon910-sync-flatpak-gl uninstall --rpm-hook || true
     fi
@@ -240,12 +247,28 @@ set -euo pipefail
 
 if [ "${1:-}" = "purge" ]; then
     rm -f /etc/environment.d/91-kwin-hisi-drm-no-ams.conf \
-          /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf
+          /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf \
+          /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf
     rm -rf /var/lib/maleoon910-wayland-compat
 elif [ "${1:-}" = "remove" ]; then
-    if [ -f /etc/environment.d/91-kwin-hisi-drm-no-ams.conf ]; then
-        echo "提示: 已保留 /etc/environment.d/91-kwin-hisi-drm-no-ams.conf，避免 KWin <= 6.3 退回开源 Mesa 后黑屏（apt purge 可彻底清除）。"
-    fi
+    for lib in /usr/lib/aarch64-linux-gnu/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/libkwin.so.6.*; do
+        if [ -f "$lib" ] && [ ! -L "$lib" ]; then
+            ver="${lib##*libkwin.so.}"
+            maj="${ver%%.*}"
+            rest="${ver#*.}"
+            min="${rest%%.*}"
+            if [ "$maj" -eq 6 ] 2>/dev/null && [ "$min" -le 3 ] 2>/dev/null; then
+                mkdir -p /etc/environment.d
+                cat > /etc/environment.d/91-kwin-hisi-drm-no-ams.conf <<'CONF'
+# Preserved on remove for KWin <= 6.3 on Kirin 9000C (hisi-dpu) so stock Mesa
+# KDE Wayland still boots without libmaleoon_kwin_drm_shim.so (apt purge removes it).
+KWIN_DRM_NO_AMS=1
+CONF
+                echo "提示: 已写入 /etc/environment.d/91-kwin-hisi-drm-no-ams.conf，避免 KWin <= 6.3 退回开源 Mesa 后黑屏（apt purge 可彻底清除）。"
+            fi
+            break
+        fi
+    done
 fi
 EOF
 

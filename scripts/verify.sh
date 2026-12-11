@@ -28,7 +28,7 @@ detect_libdir() {
 
 LIBDIR="$(detect_libdir)"
 
-echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.8 GLVND + Native GBM + Flatpak GL) ==="
+echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.9 GLVND + Native GBM + Flatpak GL) ==="
 echo "Kernel: $(uname -r)  LIBDIR: ${LIBDIR}"
 
 # 1. Kernel & device nodes
@@ -88,7 +88,7 @@ if [ -f "$PK_DESKTOP" ]; then
     fi
 fi
 
-# Check KWin <= 6.3 NO_AMS workaround presence
+# Check KWin <= 6.3 AMS shim configuration
 for _kwin_lib in "${LIBDIR}"/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/aarch64-linux-gnu/libkwin.so.6.*; do
     if [ -f "$_kwin_lib" ] && [ ! -L "$_kwin_lib" ]; then
         _kv="${_kwin_lib##*libkwin.so.}"
@@ -96,11 +96,17 @@ for _kwin_lib in "${LIBDIR}"/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/a
         _krest="${_kv#*.}"
         _kmin="${_krest%%.*}"
         if [ "$_kmaj" -eq 6 ] 2>/dev/null && [ "$_kmin" -le 3 ] 2>/dev/null; then
-            if grep -qs 'KWIN_DRM_NO_AMS=1' /etc/environment.d/91-kwin-hisi-drm-no-ams.conf /etc/environment.d/90-kwin-hisi-drm.conf 2>/dev/null && \
-               grep -qs 'KWIN_FORCE_SW_CURSOR=1' /etc/environment.d/91-kwin-hisi-drm-no-ams.conf /etc/environment.d/90-kwin-hisi-drm.conf 2>/dev/null; then
-                pass "KWin ${_kv} <= 6.3 detected with KWIN_DRM_NO_AMS=1 and KWIN_FORCE_SW_CURSOR=1"
+            if [ -f "${LIBDIR}/maleoon910-gles/libmaleoon_kwin_drm_shim.so" ] && \
+               grep -qs 'libmaleoon_kwin_drm_shim.so' /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf 2>/dev/null; then
+                if command -v getcap >/dev/null 2>&1 && [ -n "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
+                    warn "KWin ${_kv} <= 6.3 AMS shim configured, but /usr/bin/kwin_wayland still has file capabilities (run: sudo setcap -r /usr/bin/kwin_wayland)"
+                else
+                    pass "KWin ${_kv} <= 6.3 detected with Atomic Mode Setting shim (libmaleoon_kwin_drm_shim.so)"
+                fi
+            elif grep -qs 'KWIN_DRM_NO_AMS=1' /etc/environment.d/91-kwin-hisi-drm-no-ams.conf /etc/environment.d/90-kwin-hisi-drm.conf 2>/dev/null; then
+                warn "KWin ${_kv} <= 6.3 is using legacy KMS (KWIN_DRM_NO_AMS=1); upgrade to v1.2.9 AMS shim to avoid cursor flicker"
             else
-                warn "KWin ${_kv} <= 6.3 detected without KWIN_DRM_NO_AMS=1 + KWIN_FORCE_SW_CURSOR=1"
+                warn "KWin ${_kv} <= 6.3 detected without AMS shim or KWIN_DRM_NO_AMS=1 (hisi-dpu IN_FORMATS bug may cause black screen)"
             fi
         fi
         break
