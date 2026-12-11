@@ -1,7 +1,7 @@
 /*
  * MIT License — maleoon910-wayland-compat
  *
- * Native Mesa GBM backend plugin (/usr/lib64/gbm/hisi-dpu_gbm.so).
+ * Native Mesa GBM backend plugin (<libdir>/gbm/hisi-dpu_gbm.so).
  * Automatically loaded by system libgbm.so.1 whenever any process opens a
  * Kirin 9000C DRM node (/dev/dri/card0 or /dev/dri/renderD128, driver "hisi-dpu").
  */
@@ -17,15 +17,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#define MALEOON_LOG_TAG "GBM-MALEOON"
 #include "maleoon_gbm_abi.h"
-#include "maleoon_proc.h"
-
-#ifndef MALEOON_DIR
-#define MALEOON_DIR "/usr/lib64/maleoon910"
-#endif
-#ifndef MALEOON_SHIM_DIR
-#define MALEOON_SHIM_DIR "/usr/lib64/maleoon910-gles"
-#endif
+#include "maleoon_hisi_loader.h"
 
 #define DRM_FORMAT_MOD_LINEAR  0ULL
 #define DRM_FORMAT_MOD_INVALID 0x00ffffffffffffffULL
@@ -63,49 +57,80 @@ struct maleoon_gbm_import_fd_modifier_data {
 #define FOURCC(a, b, c, d) \
     ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
 
+struct hisi_gbm_api {
+    void *(*gbm_create_device)(int);
+    void (*gbm_device_destroy)(void *);
+    int (*gbm_device_is_format_supported)(void *, uint32_t, uint32_t);
+    void *(*gbm_bo_create)(void *, uint32_t, uint32_t, uint32_t, uint32_t);
+    void *(*gbm_bo_create_with_modifiers)(void *, uint32_t, uint32_t, uint32_t, const uint64_t *, const unsigned int);
+    void *(*gbm_bo_import)(void *, uint32_t, void *, uint32_t);
+    void (*gbm_bo_destroy)(void *);
+    uint32_t (*gbm_bo_get_width)(void *);
+    uint32_t (*gbm_bo_get_height)(void *);
+    uint32_t (*gbm_bo_get_stride)(void *);
+    uint32_t (*gbm_bo_get_format)(void *);
+    union gbm_bo_handle (*gbm_bo_get_handle)(void *);
+    union gbm_bo_handle (*gbm_bo_get_handle_for_plane)(void *, int);
+    uint32_t (*gbm_bo_get_stride_for_plane)(void *, int);
+    uint32_t (*gbm_bo_get_offset)(void *, int);
+    uint64_t (*gbm_bo_get_modifier)(void *);
+    int (*gbm_bo_get_fd)(void *);
+    int (*gbm_bo_get_plane_count)(void *);
+    void *(*gbm_bo_map)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t *, void **);
+    void (*gbm_bo_unmap)(void *, void *);
+    int (*gbm_bo_write)(void *, const void *, size_t);
+    void *(*gbm_surface_create)(void *, uint32_t, uint32_t, uint32_t, uint32_t);
+    void *(*gbm_surface_create_with_modifiers)(void *, uint32_t, uint32_t, uint32_t, const uint64_t *, const unsigned int);
+    void *(*gbm_surface_lock_front_buffer)(void *);
+    void (*gbm_surface_release_buffer)(void *, void *);
+    int (*gbm_surface_has_free_buffers)(void *);
+    void (*gbm_surface_destroy)(void *);
+    int (*drmPrimeHandleToFD)(int, uint32_t, uint32_t, int *);
+};
+
 static const struct gbm_core *g_core = NULL;
+static struct hisi_gbm_api g_api;
+static pthread_once_t g_api_once = PTHREAD_ONCE_INIT;
 
-static int dbg(void) {
-    static int d = -1;
-    if (d < 0) d = getenv("MALEOON_WL_DEBUG") ? 1 : 0;
-    return d;
+static void init_gbm_api_once(void) {
+    void *h = maleoon_hisi_handle();
+    if (!h) return;
+#define LOAD_SYM(field) *(void **)(&g_api.field) = dlsym(h, #field)
+    LOAD_SYM(gbm_create_device);
+    LOAD_SYM(gbm_device_destroy);
+    LOAD_SYM(gbm_device_is_format_supported);
+    LOAD_SYM(gbm_bo_create);
+    LOAD_SYM(gbm_bo_create_with_modifiers);
+    LOAD_SYM(gbm_bo_import);
+    LOAD_SYM(gbm_bo_destroy);
+    LOAD_SYM(gbm_bo_get_width);
+    LOAD_SYM(gbm_bo_get_height);
+    LOAD_SYM(gbm_bo_get_stride);
+    LOAD_SYM(gbm_bo_get_format);
+    LOAD_SYM(gbm_bo_get_handle);
+    LOAD_SYM(gbm_bo_get_handle_for_plane);
+    LOAD_SYM(gbm_bo_get_stride_for_plane);
+    LOAD_SYM(gbm_bo_get_offset);
+    LOAD_SYM(gbm_bo_get_modifier);
+    LOAD_SYM(gbm_bo_get_fd);
+    LOAD_SYM(gbm_bo_get_plane_count);
+    LOAD_SYM(gbm_bo_map);
+    LOAD_SYM(gbm_bo_unmap);
+    LOAD_SYM(gbm_bo_write);
+    LOAD_SYM(gbm_surface_create);
+    LOAD_SYM(gbm_surface_create_with_modifiers);
+    LOAD_SYM(gbm_surface_lock_front_buffer);
+    LOAD_SYM(gbm_surface_release_buffer);
+    LOAD_SYM(gbm_surface_has_free_buffers);
+    LOAD_SYM(gbm_surface_destroy);
+#undef LOAD_SYM
+    *(void **)(&g_api.drmPrimeHandleToFD) = dlsym(RTLD_DEFAULT, "drmPrimeHandleToFD");
 }
 
-static void on_gbm_process_exit(void) {
-    void (*mark)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "maleoon_bridge_mark_exiting");
-    if (mark) mark();
+static inline const struct hisi_gbm_api *gbm_api(void) {
+    pthread_once(&g_api_once, init_gbm_api_once);
+    return &g_api;
 }
-
-static void *hisi(void) {
-    static void *h = NULL;
-    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    if (!h) {
-        pthread_mutex_lock(&mu);
-        if (!h) {
-            if (!dlsym(RTLD_DEFAULT, "wl_proxy_ref")) {
-                if (!dlopen(MALEOON_SHIM_DIR "/libmaleoon_wl_shim.so",
-                            RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE)) {
-                    dlopen("libmaleoon_wl_shim.so",
-                           RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE);
-                }
-            }
-            h = dlopen(MALEOON_DIR "/libGFX_hisi.so.0.8.0",
-                       RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
-            if (!h) {
-                h = dlopen("libGFX_hisi.so.0.8.0",
-                           RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
-            }
-            if (h) {
-                atexit(on_gbm_process_exit);
-            } else if (dbg()) {
-                fprintf(stderr, "[GBM-MALEOON] dlopen libGFX_hisi failed: %s\n", dlerror());
-            }
-        }
-        pthread_mutex_unlock(&mu);
-    }
-    return h;
-}
-#define REAL(name) dlsym(hisi(), #name)
 
 static uint32_t normalize_fmt(uint32_t fmt) {
     if (g_core && g_core->v0.format_canonicalize) return g_core->v0.format_canonicalize(fmt);
@@ -119,18 +144,13 @@ static struct maleoon_gbm_bo *wrap_hisi_bo(struct gbm_device *dev, void *hisi_bo
     struct maleoon_gbm_bo *w = calloc(1, sizeof(*w));
     if (!w) return NULL;
 
-    uint32_t (*fn_w)(void *) = REAL(gbm_bo_get_width);
-    uint32_t (*fn_h)(void *) = REAL(gbm_bo_get_height);
-    uint32_t (*fn_s)(void *) = REAL(gbm_bo_get_stride);
-    uint32_t (*fn_f)(void *) = REAL(gbm_bo_get_format);
-    union gbm_bo_handle (*fn_hdl)(void *) = REAL(gbm_bo_get_handle);
-
+    const struct hisi_gbm_api *api = gbm_api();
     w->base.gbm = dev;
-    w->base.v0.width = fn_w ? fn_w(hisi_bo) : 0;
-    w->base.v0.height = fn_h ? fn_h(hisi_bo) : 0;
-    w->base.v0.stride = fn_s ? fn_s(hisi_bo) : 0;
-    w->base.v0.format = fn_f ? normalize_fmt(fn_f(hisi_bo)) : 0;
-    if (fn_hdl) w->base.v0.handle = fn_hdl(hisi_bo);
+    w->base.v0.width = api->gbm_bo_get_width ? api->gbm_bo_get_width(hisi_bo) : 0;
+    w->base.v0.height = api->gbm_bo_get_height ? api->gbm_bo_get_height(hisi_bo) : 0;
+    w->base.v0.stride = api->gbm_bo_get_stride ? api->gbm_bo_get_stride(hisi_bo) : 0;
+    w->base.v0.format = api->gbm_bo_get_format ? normalize_fmt(api->gbm_bo_get_format(hisi_bo)) : 0;
+    if (api->gbm_bo_get_handle) w->base.v0.handle = api->gbm_bo_get_handle(hisi_bo);
     w->magic = MALEOON_GBM_BO_MAGIC;
     w->hisi_bo = hisi_bo;
     w->owned_by_surface = owned_by_surface;
@@ -138,14 +158,14 @@ static struct maleoon_gbm_bo *wrap_hisi_bo(struct gbm_device *dev, void *hisi_bo
 }
 
 static void *call_hisi_bo_create(void *hisi_dev, uint32_t width, uint32_t height, uint32_t format, uint32_t flags) {
-    void *(*fn)(void *, uint32_t, uint32_t, uint32_t, uint32_t) = REAL(gbm_bo_create);
-    if (!fn) return NULL;
-    void *bo = fn(hisi_dev, width, height, format, flags);
+    const struct hisi_gbm_api *api = gbm_api();
+    if (!api->gbm_bo_create) return NULL;
+    void *bo = api->gbm_bo_create(hisi_dev, width, height, format, flags);
     if (!bo && (flags & GBM_BO_USE_LINEAR)) {
-        bo = fn(hisi_dev, width, height, format, flags & ~GBM_BO_USE_LINEAR);
+        bo = api->gbm_bo_create(hisi_dev, width, height, format, flags & ~GBM_BO_USE_LINEAR);
     }
     if (!bo && flags != (GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING)) {
-        bo = fn(hisi_dev, width, height, format, GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
+        bo = api->gbm_bo_create(hisi_dev, width, height, format, GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
     }
     return bo;
 }
@@ -154,17 +174,17 @@ static void *call_hisi_bo_create(void *hisi_dev, uint32_t width, uint32_t height
 static void m_destroy(struct gbm_device *gbm) {
     struct maleoon_gbm_device *d = (struct maleoon_gbm_device *)gbm;
     if (!d) return;
-    void (*fn)(void *) = REAL(gbm_device_destroy);
-    if (d->hisi_dev && fn) fn(d->hisi_dev);
+    const struct hisi_gbm_api *api = gbm_api();
+    if (d->hisi_dev && api->gbm_device_destroy) api->gbm_device_destroy(d->hisi_dev);
     d->magic = 0;
     free(d);
 }
 
 static int m_is_format_supported(struct gbm_device *gbm, uint32_t format, uint32_t usage) {
     struct maleoon_gbm_device *d = (struct maleoon_gbm_device *)gbm;
-    int (*fn)(void *, uint32_t, uint32_t) = REAL(gbm_device_is_format_supported);
-    if (!d || !d->hisi_dev || !fn) return 0;
-    return fn(d->hisi_dev, normalize_fmt(format), usage);
+    const struct hisi_gbm_api *api = gbm_api();
+    if (!d || !d->hisi_dev || !api->gbm_device_is_format_supported) return 0;
+    return api->gbm_device_is_format_supported(d->hisi_dev, normalize_fmt(format), usage);
 }
 
 static int m_get_format_modifier_plane_count(struct gbm_device *gbm, uint32_t format, uint64_t modifier) {
@@ -217,22 +237,22 @@ static struct gbm_bo *m_bo_create(struct gbm_device *gbm, uint32_t width, uint32
                                   const uint64_t *modifiers, const unsigned int count) {
     struct maleoon_gbm_device *d = (struct maleoon_gbm_device *)gbm;
     if (!d || !d->hisi_dev) return NULL;
+    const struct hisi_gbm_api *api = gbm_api();
     uint32_t fmt = normalize_fmt(format);
     void *hbo = NULL;
 
     if (!modifiers || count == 0 || (count == 1 && modifiers[0] == DRM_FORMAT_MOD_INVALID)) {
         hbo = call_hisi_bo_create(d->hisi_dev, width, height, fmt, usage);
     } else {
-        void *(*fn_mod)(void *, uint32_t, uint32_t, uint32_t, const uint64_t *, const unsigned int) =
-            REAL(gbm_bo_create_with_modifiers);
-        if (fn_mod) hbo = fn_mod(d->hisi_dev, width, height, fmt, modifiers, count);
+        if (api->gbm_bo_create_with_modifiers) {
+            hbo = api->gbm_bo_create_with_modifiers(d->hisi_dev, width, height, fmt, modifiers, count);
+        }
         if (!hbo) hbo = call_hisi_bo_create(d->hisi_dev, width, height, fmt, usage);
     }
     if (!hbo) return NULL;
     struct maleoon_gbm_bo *w = wrap_hisi_bo(gbm, hbo, 0);
     if (!w) {
-        void (*fn_d)(void *) = REAL(gbm_bo_destroy);
-        if (fn_d) fn_d(hbo);
+        if (api->gbm_bo_destroy) api->gbm_bo_destroy(hbo);
         return NULL;
     }
     return &w->base;
@@ -240,8 +260,8 @@ static struct gbm_bo *m_bo_create(struct gbm_device *gbm, uint32_t width, uint32
 
 static struct gbm_bo *m_bo_import(struct gbm_device *gbm, uint32_t type, void *buffer, uint32_t usage) {
     struct maleoon_gbm_device *d = (struct maleoon_gbm_device *)gbm;
-    void *(*fn)(void *, uint32_t, void *, uint32_t) = REAL(gbm_bo_import);
-    if (!d || !d->hisi_dev || !fn || !buffer) return NULL;
+    const struct hisi_gbm_api *api = gbm_api();
+    if (!d || !d->hisi_dev || !api->gbm_bo_import || !buffer) return NULL;
     void *hbo = NULL;
 
     /*
@@ -261,8 +281,8 @@ static struct gbm_bo *m_bo_import(struct gbm_device *gbm, uint32_t type, void *b
             fd_data.height = md->height;
             fd_data.stride = (uint32_t)md->strides[0];
             fd_data.format = normalize_fmt(md->format);
-            hbo = fn(d->hisi_dev, GBM_BO_IMPORT_FD, &fd_data, usage);
-            if (dbg()) {
+            hbo = api->gbm_bo_import(d->hisi_dev, GBM_BO_IMPORT_FD, &fd_data, usage);
+            if (maleoon_debug_enabled()) {
                 fprintf(stderr, "[GBM-MALEOON] bo_import FD_MODIFIER(mod=0x%llx) -> FD fallback %dx%d fmt=0x%x stride=%u -> %p\n",
                         (unsigned long long)md->modifier, fd_data.width, fd_data.height,
                         fd_data.format, fd_data.stride, hbo);
@@ -271,17 +291,16 @@ static struct gbm_bo *m_bo_import(struct gbm_device *gbm, uint32_t type, void *b
     } else if (type == GBM_BO_IMPORT_FD) {
         struct maleoon_gbm_import_fd_data fd_data = *(const struct maleoon_gbm_import_fd_data *)buffer;
         fd_data.format = normalize_fmt(fd_data.format);
-        hbo = fn(d->hisi_dev, GBM_BO_IMPORT_FD, &fd_data, usage);
+        hbo = api->gbm_bo_import(d->hisi_dev, GBM_BO_IMPORT_FD, &fd_data, usage);
     }
 
     if (!hbo) {
-        hbo = fn(d->hisi_dev, type, buffer, usage);
+        hbo = api->gbm_bo_import(d->hisi_dev, type, buffer, usage);
     }
     if (!hbo) return NULL;
     struct maleoon_gbm_bo *w = wrap_hisi_bo(gbm, hbo, 0);
     if (!w) {
-        void (*fn_d)(void *) = REAL(gbm_bo_destroy);
-        if (fn_d) fn_d(hbo);
+        if (api->gbm_bo_destroy) api->gbm_bo_destroy(hbo);
         return NULL;
     }
     return &w->base;
@@ -290,38 +309,42 @@ static struct gbm_bo *m_bo_import(struct gbm_device *gbm, uint32_t type, void *b
 static void *m_bo_map(struct gbm_bo *bo, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
                       uint32_t flags, uint32_t *stride, void **map_data) {
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
-    void *(*fn)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t *, void **) = REAL(gbm_bo_map);
-    return (b && b->hisi_bo && fn) ? fn(b->hisi_bo, x, y, width, height, flags, stride, map_data) : NULL;
+    const struct hisi_gbm_api *api = gbm_api();
+    return (b && b->hisi_bo && api->gbm_bo_map)
+               ? api->gbm_bo_map(b->hisi_bo, x, y, width, height, flags, stride, map_data)
+               : NULL;
 }
 
 static void m_bo_unmap(struct gbm_bo *bo, void *map_data) {
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
-    void (*fn)(void *, void *) = REAL(gbm_bo_unmap);
-    if (b && b->hisi_bo && fn) fn(b->hisi_bo, map_data);
+    const struct hisi_gbm_api *api = gbm_api();
+    if (b && b->hisi_bo && api->gbm_bo_unmap) api->gbm_bo_unmap(b->hisi_bo, map_data);
 }
 
 static int m_bo_write(struct gbm_bo *bo, const void *buf, size_t count) {
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
-    int (*fn)(void *, const void *, size_t) = REAL(gbm_bo_write);
-    return (b && b->hisi_bo && fn) ? fn(b->hisi_bo, buf, count) : -1;
+    const struct hisi_gbm_api *api = gbm_api();
+    return (b && b->hisi_bo && api->gbm_bo_write) ? api->gbm_bo_write(b->hisi_bo, buf, count) : -1;
 }
 
 static int m_bo_get_fd(struct gbm_bo *bo) {
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
-    int (*fn)(void *) = REAL(gbm_bo_get_fd);
-    return (b && b->hisi_bo && fn) ? fn(b->hisi_bo) : -1;
+    const struct hisi_gbm_api *api = gbm_api();
+    return (b && b->hisi_bo && api->gbm_bo_get_fd) ? api->gbm_bo_get_fd(b->hisi_bo) : -1;
 }
 
 static int m_bo_get_planes(struct gbm_bo *bo) {
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
-    int (*fn)(void *) = REAL(gbm_bo_get_plane_count);
-    return (b && b->hisi_bo && fn) ? fn(b->hisi_bo) : 1;
+    const struct hisi_gbm_api *api = gbm_api();
+    return (b && b->hisi_bo && api->gbm_bo_get_plane_count) ? api->gbm_bo_get_plane_count(b->hisi_bo) : 1;
 }
 
 static union gbm_bo_handle m_bo_get_handle(struct gbm_bo *bo, int plane) {
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
-    union gbm_bo_handle (*fn)(void *, int) = REAL(gbm_bo_get_handle_for_plane);
-    if (b && b->hisi_bo && fn) return fn(b->hisi_bo, plane);
+    const struct hisi_gbm_api *api = gbm_api();
+    if (b && b->hisi_bo && api->gbm_bo_get_handle_for_plane) {
+        return api->gbm_bo_get_handle_for_plane(b->hisi_bo, plane);
+    }
     union gbm_bo_handle z;
     z.u64 = 0;
     return z;
@@ -334,12 +357,13 @@ static int m_bo_get_plane_fd(struct gbm_bo *bo, int plane) {
         int fd = m_bo_get_fd(bo);
         if (fd >= 0) return fd;
     }
-    int (*fn_prime)(int, uint32_t, uint32_t, int *) = dlsym(RTLD_DEFAULT, "drmPrimeHandleToFD");
-    if (fn_prime && bo->gbm) {
+    const struct hisi_gbm_api *api = gbm_api();
+    if (api->drmPrimeHandleToFD && bo->gbm) {
         int drm_fd = bo->gbm->v0.fd;
         uint32_t handle = m_bo_get_handle(bo, plane).u32;
         int prime_fd = -1;
-        if (drm_fd >= 0 && handle != 0 && fn_prime(drm_fd, handle, DRM_CLOEXEC | DRM_RDWR, &prime_fd) == 0) {
+        if (drm_fd >= 0 && handle != 0 &&
+            api->drmPrimeHandleToFD(drm_fd, handle, DRM_CLOEXEC | DRM_RDWR, &prime_fd) == 0) {
             return prime_fd;
         }
     }
@@ -348,28 +372,34 @@ static int m_bo_get_plane_fd(struct gbm_bo *bo, int plane) {
 
 static uint32_t m_bo_get_stride(struct gbm_bo *bo, int plane) {
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
-    uint32_t (*fn)(void *, int) = REAL(gbm_bo_get_stride_for_plane);
-    if (b && b->hisi_bo && fn) return fn(b->hisi_bo, plane);
+    const struct hisi_gbm_api *api = gbm_api();
+    if (b && b->hisi_bo && api->gbm_bo_get_stride_for_plane) {
+        return api->gbm_bo_get_stride_for_plane(b->hisi_bo, plane);
+    }
     return (plane == 0 && bo) ? bo->v0.stride : 0;
 }
 
 static uint32_t m_bo_get_offset(struct gbm_bo *bo, int plane) {
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
-    uint32_t (*fn)(void *, int) = REAL(gbm_bo_get_offset);
-    return (b && b->hisi_bo && fn) ? fn(b->hisi_bo, plane) : 0;
+    const struct hisi_gbm_api *api = gbm_api();
+    return (b && b->hisi_bo && api->gbm_bo_get_offset) ? api->gbm_bo_get_offset(b->hisi_bo, plane) : 0;
 }
 
 static uint64_t m_bo_get_modifier(struct gbm_bo *bo) {
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
-    uint64_t (*fn)(void *) = REAL(gbm_bo_get_modifier);
-    return (b && b->hisi_bo && fn) ? fn(b->hisi_bo) : DRM_FORMAT_MOD_INVALID;
+    const struct hisi_gbm_api *api = gbm_api();
+    return (b && b->hisi_bo && api->gbm_bo_get_modifier)
+               ? api->gbm_bo_get_modifier(b->hisi_bo)
+               : DRM_FORMAT_MOD_INVALID;
 }
 
 static void m_bo_destroy(struct gbm_bo *bo) {
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
     if (!b) return;
-    void (*fn)(void *) = REAL(gbm_bo_destroy);
-    if (b->hisi_bo && fn && !b->owned_by_surface) fn(b->hisi_bo);
+    const struct hisi_gbm_api *api = gbm_api();
+    if (b->hisi_bo && api->gbm_bo_destroy && !b->owned_by_surface) {
+        api->gbm_bo_destroy(b->hisi_bo);
+    }
     b->magic = 0;
     free(b);
 }
@@ -379,28 +409,25 @@ static struct gbm_surface *m_surface_create(struct gbm_device *gbm, uint32_t wid
                                             const uint64_t *modifiers, const unsigned count) {
     struct maleoon_gbm_device *d = (struct maleoon_gbm_device *)gbm;
     if (!d || !d->hisi_dev) return NULL;
+    const struct hisi_gbm_api *api = gbm_api();
     uint32_t fmt = normalize_fmt(format);
 
-    void *(*fn_plain)(void *, uint32_t, uint32_t, uint32_t, uint32_t) = REAL(gbm_surface_create);
-    void *(*fn_mod)(void *, uint32_t, uint32_t, uint32_t, const uint64_t *, const unsigned int) =
-        REAL(gbm_surface_create_with_modifiers);
-
     void *hs = NULL;
-    if (modifiers && count > 0 && !(count == 1 && modifiers[0] == DRM_FORMAT_MOD_INVALID) && fn_mod) {
-        hs = fn_mod(d->hisi_dev, width, height, fmt, modifiers, count);
+    if (modifiers && count > 0 && !(count == 1 && modifiers[0] == DRM_FORMAT_MOD_INVALID) &&
+        api->gbm_surface_create_with_modifiers) {
+        hs = api->gbm_surface_create_with_modifiers(d->hisi_dev, width, height, fmt, modifiers, count);
     }
-    if (!hs && fn_plain) {
-        hs = fn_plain(d->hisi_dev, width, height, fmt, flags);
+    if (!hs && api->gbm_surface_create) {
+        hs = api->gbm_surface_create(d->hisi_dev, width, height, fmt, flags);
         if (!hs && (flags & GBM_BO_USE_LINEAR)) {
-            hs = fn_plain(d->hisi_dev, width, height, fmt, flags & ~GBM_BO_USE_LINEAR);
+            hs = api->gbm_surface_create(d->hisi_dev, width, height, fmt, flags & ~GBM_BO_USE_LINEAR);
         }
     }
     if (!hs) return NULL;
 
     struct maleoon_gbm_surface *s = calloc(1, sizeof(*s));
     if (!s) {
-        void (*fn_sd)(void *) = REAL(gbm_surface_destroy);
-        if (fn_sd) fn_sd(hs);
+        if (api->gbm_surface_destroy) api->gbm_surface_destroy(hs);
         return NULL;
     }
     s->base.gbm = gbm;
@@ -415,40 +442,53 @@ static struct gbm_surface *m_surface_create(struct gbm_device *gbm, uint32_t wid
 
 static struct gbm_bo *m_surface_lock_front_buffer(struct gbm_surface *surf) {
     struct maleoon_gbm_surface *s = (struct maleoon_gbm_surface *)surf;
-    void *(*fn)(void *) = REAL(gbm_surface_lock_front_buffer);
-    if (!s || !s->hisi_surf || !fn) return NULL;
-    void *hbo = fn(s->hisi_surf);
+    const struct hisi_gbm_api *api = gbm_api();
+    if (!s || !s->hisi_surf || !api->gbm_surface_lock_front_buffer) return NULL;
+    void *hbo = api->gbm_surface_lock_front_buffer(s->hisi_surf);
     if (!hbo) return NULL;
 
+    int free_slot = -1;
     for (int i = 0; i < MALEOON_GBM_SURF_MAX_BOS; i++) {
-        if (s->cached_bos[i] && s->cached_bos[i]->hisi_bo == hbo) {
-            return &s->cached_bos[i]->base;
+        if (s->cached_bos[i]) {
+            if (s->cached_bos[i]->hisi_bo == hbo) {
+                return &s->cached_bos[i]->base;
+            }
+        } else if (free_slot < 0) {
+            free_slot = i;
         }
+    }
+    if (free_slot < 0) {
+        if (maleoon_debug_enabled()) {
+            fprintf(stderr, "[GBM-MALEOON] WARNING: surface cached_bos[%d] full, releasing front buffer\n",
+                    MALEOON_GBM_SURF_MAX_BOS);
+        }
+        if (api->gbm_surface_release_buffer) api->gbm_surface_release_buffer(s->hisi_surf, hbo);
+        return NULL;
     }
     struct maleoon_gbm_bo *w = wrap_hisi_bo(surf->gbm, hbo, 1);
-    if (!w) return NULL;
-    for (int i = 0; i < MALEOON_GBM_SURF_MAX_BOS; i++) {
-        if (!s->cached_bos[i]) {
-            s->cached_bos[i] = w;
-            break;
-        }
+    if (!w) {
+        if (api->gbm_surface_release_buffer) api->gbm_surface_release_buffer(s->hisi_surf, hbo);
+        return NULL;
     }
+    s->cached_bos[free_slot] = w;
     return &w->base;
 }
 
 static void m_surface_release_buffer(struct gbm_surface *surf, struct gbm_bo *bo) {
     struct maleoon_gbm_surface *s = (struct maleoon_gbm_surface *)surf;
     struct maleoon_gbm_bo *b = (struct maleoon_gbm_bo *)bo;
-    void (*fn)(void *, void *) = REAL(gbm_surface_release_buffer);
-    if (s && s->hisi_surf && b && b->hisi_bo && fn) {
-        fn(s->hisi_surf, b->hisi_bo);
+    const struct hisi_gbm_api *api = gbm_api();
+    if (s && s->hisi_surf && b && b->hisi_bo && api->gbm_surface_release_buffer) {
+        api->gbm_surface_release_buffer(s->hisi_surf, b->hisi_bo);
     }
 }
 
 static int m_surface_has_free_buffers(struct gbm_surface *surf) {
     struct maleoon_gbm_surface *s = (struct maleoon_gbm_surface *)surf;
-    int (*fn)(void *) = REAL(gbm_surface_has_free_buffers);
-    return (s && s->hisi_surf && fn) ? fn(s->hisi_surf) : 0;
+    const struct hisi_gbm_api *api = gbm_api();
+    return (s && s->hisi_surf && api->gbm_surface_has_free_buffers)
+               ? api->gbm_surface_has_free_buffers(s->hisi_surf)
+               : 0;
 }
 
 static void m_surface_destroy(struct gbm_surface *surf) {
@@ -465,32 +505,30 @@ static void m_surface_destroy(struct gbm_surface *surf) {
             s->cached_bos[i] = NULL;
         }
     }
-    void (*fn)(void *) = REAL(gbm_surface_destroy);
-    if (s->hisi_surf && fn) fn(s->hisi_surf);
+    const struct hisi_gbm_api *api = gbm_api();
+    if (s->hisi_surf && api->gbm_surface_destroy) api->gbm_surface_destroy(s->hisi_surf);
     s->magic = 0;
     free(s);
 }
 
 static struct gbm_device *m_create_device(int fd, uint32_t gbm_backend_version) {
     if (maleoon_is_xserver_process()) {
-        if (dbg()) {
+        if (maleoon_debug_enabled()) {
             fprintf(stderr, "[GBM-MALEOON] Skipping X server process (%s); deferring to Mesa\n",
                     program_invocation_short_name ? program_invocation_short_name : "?");
         }
         return NULL;
     }
     if (access("/dev/hvgr0", R_OK | W_OK) != 0) return NULL;
-    if (!hisi()) return NULL;
+    const struct hisi_gbm_api *api = gbm_api();
+    if (!api->gbm_create_device) return NULL;
 
-    void *(*fn)(int) = REAL(gbm_create_device);
-    if (!fn) return NULL;
-    void *hdev = fn(fd);
+    void *hdev = api->gbm_create_device(fd);
     if (!hdev) return NULL;
 
     struct maleoon_gbm_device *d = calloc(1, sizeof(*d));
     if (!d) {
-        void (*fn_d)(void *) = REAL(gbm_device_destroy);
-        if (fn_d) fn_d(hdev);
+        if (api->gbm_device_destroy) api->gbm_device_destroy(hdev);
         return NULL;
     }
 
@@ -521,7 +559,7 @@ static struct gbm_device *m_create_device(int fd, uint32_t gbm_backend_version) 
     d->magic = MALEOON_GBM_DEV_MAGIC;
     d->hisi_dev = hdev;
 
-    if (dbg()) {
+    if (maleoon_debug_enabled()) {
         fprintf(stderr, "[GBM-MALEOON] create_device(fd=%d abi=%u) -> %p (hisi=%p)\n",
                 fd, gbm_backend_version, (void *)d, hdev);
     }

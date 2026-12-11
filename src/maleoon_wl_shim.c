@@ -1,77 +1,29 @@
-#include <stdint.h>
-#include <pthread.h>
+/*
+ * MIT License — maleoon910-wayland-compat
+ *
+ * Minimal wl_proxy_ref / wl_proxy_unref / wl_proxy_get_refcount provider for
+ * processes that load libGFX_hisi.so.0.8.0 without libmaleoon_wl_bridge.so
+ * preloaded (e.g. kwin_wayland and pure-GBM tools).
+ */
+#include "maleoon_ref_table.h"
 
-#define TABLE_SIZE 4096
-struct entry {
-    void *ptr;
-    int refcount;
-};
-static struct entry table[TABLE_SIZE];
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+#define WL_SHIM_TABLE_SIZE 4096U
 
-static inline unsigned int hash_ptr(void *p) {
-    uintptr_t v = (uintptr_t)p;
-    v ^= v >> 16;
-    v *= 0x45d9f3b;
-    v ^= v >> 16;
-    return (unsigned int)(v & (TABLE_SIZE - 1));
-}
+static struct maleoon_ref_entry g_shim_entries[WL_SHIM_TABLE_SIZE];
+static struct maleoon_ref_table g_shim_table =
+    MALEOON_REF_TABLE_INIT(g_shim_entries, WL_SHIM_TABLE_SIZE);
 
+__attribute__((visibility("default")))
 void wl_proxy_ref(void *proxy) {
-    if (!proxy) return;
-    pthread_mutex_lock(&lock);
-    unsigned int idx = hash_ptr(proxy);
-    for (int i = 0; i < TABLE_SIZE; i++) {
-        unsigned int slot = (idx + i) & (TABLE_SIZE - 1);
-        if (table[slot].ptr == proxy) {
-            table[slot].refcount++;
-            pthread_mutex_unlock(&lock);
-            return;
-        }
-        if (table[slot].ptr == NULL) {
-            table[slot].ptr = proxy;
-            table[slot].refcount = 2;
-            pthread_mutex_unlock(&lock);
-            return;
-        }
-    }
-    pthread_mutex_unlock(&lock);
+    maleoon_ref_add(&g_shim_table, proxy);
 }
 
+__attribute__((visibility("default")))
 void wl_proxy_unref(void *proxy) {
-    if (!proxy) return;
-    pthread_mutex_lock(&lock);
-    unsigned int idx = hash_ptr(proxy);
-    for (int i = 0; i < TABLE_SIZE; i++) {
-        unsigned int slot = (idx + i) & (TABLE_SIZE - 1);
-        if (table[slot].ptr == proxy) {
-            if (table[slot].refcount > 1) {
-                table[slot].refcount--;
-            } else {
-                table[slot].ptr = NULL;
-                table[slot].refcount = 0;
-            }
-            pthread_mutex_unlock(&lock);
-            return;
-        }
-        if (table[slot].ptr == NULL) break;
-    }
-    pthread_mutex_unlock(&lock);
+    (void)maleoon_ref_sub(&g_shim_table, proxy);
 }
 
+__attribute__((visibility("default")))
 int wl_proxy_get_refcount(void *proxy) {
-    if (!proxy) return 0;
-    pthread_mutex_lock(&lock);
-    unsigned int idx = hash_ptr(proxy);
-    for (int i = 0; i < TABLE_SIZE; i++) {
-        unsigned int slot = (idx + i) & (TABLE_SIZE - 1);
-        if (table[slot].ptr == proxy) {
-            int rc = table[slot].refcount;
-            pthread_mutex_unlock(&lock);
-            return rc > 0 ? rc : 1;
-        }
-        if (table[slot].ptr == NULL) break;
-    }
-    pthread_mutex_unlock(&lock);
-    return 1;
+    return maleoon_ref_get(&g_shim_table, proxy);
 }

@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.13
+Version:        1.3.0
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -20,6 +20,7 @@ Requires:       libglvnd-egl
 Requires:       libglvnd-gles
 Requires:       mesa-libgbm
 Requires:       libwayland-client
+Requires:       libwayland-server
 Requires:       libwayland-egl
 Requires:       libdrm
 
@@ -47,35 +48,45 @@ make LIBDIR=%{_libdir} clean all
 
 %install
 rm -rf %{buildroot}
-mkdir -p %{buildroot}/usr/lib64/maleoon910 \
-         %{buildroot}/usr/lib64/maleoon910-gles/src \
-         %{buildroot}/usr/lib64/gbm \
+mkdir -p %{buildroot}%{_libdir}/maleoon910 \
+         %{buildroot}%{_libdir}/maleoon910-gles \
+         %{buildroot}%{_libdir}/gbm \
          %{buildroot}/usr/share/glvnd/egl_vendor.d \
          %{buildroot}/vendor/firmware \
          %{buildroot}/etc
 
-cp -a --no-preserve=ownership blobs/usr/lib64/maleoon910/. %{buildroot}/usr/lib64/maleoon910/
+cp -a --no-preserve=ownership blobs/usr/lib64/maleoon910/. %{buildroot}%{_libdir}/maleoon910/
 cp -a --no-preserve=ownership blobs/vendor/firmware/jmcp_riscv_cf.bin %{buildroot}/vendor/firmware/
 
-install -Dm755 build/libEGL_maleoon910.so.0 %{buildroot}/usr/lib64/libEGL_maleoon910.so.0
-install -Dm755 build/hisi-dpu_gbm.so %{buildroot}/usr/lib64/gbm/hisi-dpu_gbm.so
+install -Dm755 build/libEGL_maleoon910.so.0 %{buildroot}%{_libdir}/libEGL_maleoon910.so.0
+install -Dm755 build/hisi-dpu_gbm.so %{buildroot}%{_libdir}/gbm/hisi-dpu_gbm.so
 install -Dm644 config/glvnd/egl_vendor.d/10_maleoon910.json %{buildroot}/usr/share/glvnd/egl_vendor.d/10_maleoon910.json
 
-install -Dm755 build/libmaleoon_wl_shim.so %{buildroot}/usr/lib64/maleoon910-gles/libmaleoon_wl_shim.so
-install -Dm755 build/libmaleoon_wl_bridge.so %{buildroot}/usr/lib64/maleoon910-gles/libmaleoon_wl_bridge.so
-install -Dm755 build/libmaleoon_kwin_drm_shim.so %{buildroot}/usr/lib64/maleoon910-gles/libmaleoon_kwin_drm_shim.so
-cp -a --no-preserve=ownership src/*.c src/*.h Makefile %{buildroot}/usr/lib64/maleoon910-gles/src/
+install -Dm755 build/libmaleoon_wl_shim.so %{buildroot}%{_libdir}/maleoon910-gles/libmaleoon_wl_shim.so
+install -Dm755 build/libmaleoon_wl_bridge.so %{buildroot}%{_libdir}/maleoon910-gles/libmaleoon_wl_bridge.so
+install -Dm755 build/libmaleoon_kwin_drm_shim.so %{buildroot}%{_libdir}/maleoon910-gles/libmaleoon_kwin_drm_shim.so
 
 for d in environment.d ld.so.conf.d profile.d systemd udev vulkan xdg; do
     mkdir -p "%{buildroot}/etc/$d"
     cp -a --no-preserve=ownership "config/$d/." "%{buildroot}/etc/$d/"
 done
+if [ "%{_libdir}" != "/usr/lib64" ]; then
+    for cfg in \
+        "%{buildroot}/etc/vulkan/icd.d/maleoon_vulkan.json" \
+        "%{buildroot}/etc/ld.so.conf.d/99-maleoon910.conf" \
+        "%{buildroot}/etc/systemd/user/plasma-login.service.d/10-maleoon910.conf" \
+        "%{buildroot}/etc/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf"; do
+        [ -f "$cfg" ] && sed -i "s|/usr/lib64|%{_libdir}|g" "$cfg"
+    done
+fi
 chmod 755 %{buildroot}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh
 
+install -Dm644 scripts/lib-common.sh %{buildroot}/usr/libexec/maleoon910-lib.sh
+install -Dm755 scripts/maleoon910-run.sh %{buildroot}/usr/bin/maleoon910-run
 install -Dm755 scripts/verify.sh %{buildroot}/usr/bin/maleoon910-verify
 install -Dm755 scripts/sync-flatpak-gl.sh %{buildroot}/usr/libexec/maleoon910-sync-flatpak-gl
 install -Dm755 scripts/plasma-keyboard-wrapper.sh %{buildroot}/usr/libexec/maleoon910-bin/plasma-keyboard
-install -Dm755 scripts/kwin-safety-margin-generator.py %{buildroot}/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin
+install -Dm755 build/maleoon910-kwin-margin %{buildroot}/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin
 install -Dm644 config/systemd-system/maleoon910-flatpak-gl.service %{buildroot}/usr/lib/systemd/system/maleoon910-flatpak-gl.service
 mkdir -p %{buildroot}/var/lib/maleoon910-wayland-compat
 install -Dm644 README.md %{buildroot}/usr/share/doc/%{name}/README.md
@@ -87,11 +98,9 @@ if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules 2>/dev/null || true
     udevadm trigger --subsystem-match=misc --subsystem-match=drm 2>/dev/null || true
 fi
-# Restore kwin_wayland realtime scheduling capability if stripped by v1.0.x
-if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
-    if [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
-        setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
-    fi
+if [ -f /usr/libexec/maleoon910-lib.sh ]; then
+    . /usr/libexec/maleoon910-lib.sh
+    maleoon_configure_kwin_ams "" "%{_libdir}" || true
 fi
 # Enable first-boot Flatpak GL extension sync service (runs only when stamp is absent)
 if command -v systemctl >/dev/null 2>&1; then
@@ -114,12 +123,25 @@ if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
     /usr/libexec/maleoon910-sync-flatpak-gl install --rpm-hook || true
 fi
 
+%filetriggerin -- /usr/bin/kwin_wayland
+if [ -f /usr/libexec/maleoon910-lib.sh ]; then
+    . /usr/libexec/maleoon910-lib.sh
+    maleoon_configure_kwin_ams "" "%{_libdir}" || true
+fi
+
 %preun
 if [ "$1" -eq 0 ]; then
     if command -v systemctl >/dev/null 2>&1; then
         systemctl disable maleoon910-flatpak-gl.service >/dev/null 2>&1 || true
     fi
     rm -f /etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service
+    rm -f /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf \
+          /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf
+    if [ -f /usr/libexec/maleoon910-lib.sh ]; then
+        . /usr/libexec/maleoon910-lib.sh
+        maleoon_restore_kwin_cap ""
+        maleoon_write_kwin_no_ams_fallback "" "rm -f /etc/environment.d/91-kwin-hisi-drm-no-ams.conf" || true
+    fi
     if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
         /usr/libexec/maleoon910-sync-flatpak-gl uninstall --rpm-hook || true
     fi
@@ -127,11 +149,23 @@ fi
 
 %postun
 /sbin/ldconfig
+# Preserve KWIN_DRM_USE_MODIFIERS=0 on full uninstall on Kirin 9000C so falling
+# back to stock Mesa KDE Plasma 6 Wayland does not black-screen.
+if [ "$1" -eq 0 ] && [ -e /dev/hvgr0 ] && [ ! -f /etc/environment.d/90-kwin-hisi-drm.conf ]; then
+    mkdir -p /etc/environment.d
+    cat > /etc/environment.d/90-kwin-hisi-drm.conf <<'CONF'
+# Preserved on uninstall on Kirin 9000C (hisi-dpu) so stock Mesa KDE Plasma 6
+# Wayland still boots without black screen. Safe to delete manually if unwanted.
+KWIN_DRM_USE_MODIFIERS=0
+CONF
+fi
 
 %files
 %license /usr/share/licenses/%{name}/LICENSE
 %doc /usr/share/doc/%{name}/README.md
+/usr/bin/maleoon910-run
 /usr/bin/maleoon910-verify
+/usr/libexec/maleoon910-lib.sh
 /usr/libexec/maleoon910-sync-flatpak-gl
 %dir /usr/libexec/maleoon910-bin
 /usr/libexec/maleoon910-bin/plasma-keyboard
@@ -139,11 +173,11 @@ fi
 /usr/lib/systemd/system/maleoon910-flatpak-gl.service
 %dir /var/lib/maleoon910-wayland-compat
 /vendor/firmware/jmcp_riscv_cf.bin
-/usr/lib64/libEGL_maleoon910.so.0
-/usr/lib64/gbm/hisi-dpu_gbm.so
+%{_libdir}/libEGL_maleoon910.so.0
+%{_libdir}/gbm/hisi-dpu_gbm.so
 /usr/share/glvnd/egl_vendor.d/10_maleoon910.json
-/usr/lib64/maleoon910/
-/usr/lib64/maleoon910-gles/
+%{_libdir}/maleoon910/
+%{_libdir}/maleoon910-gles/
 %config(noreplace) /etc/ld.so.conf.d/99-maleoon910.conf
 %config(noreplace) /etc/vulkan/icd.d/maleoon_vulkan.json
 %config(noreplace) /etc/udev/rules.d/99-hvgr-maleoon.rules
@@ -157,6 +191,14 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.3.0-1
+- Full codebase performance, generality, upgrade-safety & modularity refactoring:
+  - Eliminate hot-path per-call dlsym() lookups across libmaleoon_wl_bridge.so, hisi-dpu_gbm.so, and libEGL_maleoon910.so.0 via pthread_once()-cached function pointer tables.
+  - Replace tombstone/naive-NULL pointer refcount tables in both libmaleoon_wl_bridge.so and libmaleoon_wl_shim.so with a shared Knuth backward-shift open-addressing hash table (src/maleoon_ref_table.h), with lock-free O(1) atomic fast paths for non-deferred proxies, non-fake proxies, and idle pending-release queues.
+  - Dynamically discover hisi/kirin DRM primary and render nodes via DRM_IOCTL_VERSION (src/maleoon_drm.h) instead of hardcoding /dev/dri/card0 and /dev/dri/renderD128, and gate wl_bridge, profile.d, and maleoon910-flatpak-gl.service on /dev/hvgr0 for zero side effects on non-Kirin or mainline kernels.
+  - Replace Python 90-maleoon910-kwin-margin generator with a zero-dependency C binary (src/maleoon_kwin_margin.c) that filters kwinoutputconfig.json against currently connected /sys/class/drm connectors and supports Plasma 6.4+ and 7+.
+  - Add /usr/bin/maleoon910-run helper for non-KDE Wayland desktops (GNOME / Sway / Hyprland), add %%filetriggerin -- /usr/bin/kwin_wayland and safe uninstall preservation of KWIN_DRM_USE_MODIFIERS=0 in the RPM spec, add libwayland-server dependency, stop shipping C sources under %%{_libdir}, and unify shared C/shell helpers (src/maleoon_hisi_loader.h, src/wl_bridge_{main,dmabuf,xdg}.c, scripts/lib-common.sh).
+
 * Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.2.13-1
 - Fix KWin >= 6.4 (e.g. Fedora 45 Plasma 6.8) locking 60 Hz displays to 30.0 FPS on Kirin 9000C (hisi-dpu):
   - KWin 6.4+ DrmCommitThread sleeps until (targetPageflipTime - 1000 us) before calling drmModeAtomicCommit(), which is too late for hisi-dpu's async kernel commit & hardware latch window, causing every frame to miss vblank and halve the compositor framerate (30.0 FPS instead of 60.0 FPS).

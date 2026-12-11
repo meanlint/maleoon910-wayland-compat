@@ -2,7 +2,16 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="$(awk '/^Version:/ {print $2; exit}' "$REPO_DIR/packaging/maleoon910-wayland-compat.spec")"
+# shellcheck source=scripts/lib-common.sh
+source "$REPO_DIR/scripts/lib-common.sh"
+
+SPEC_VERSION="$(awk '/^Version:/ {print $2; exit}' "$REPO_DIR/packaging/maleoon910-wayland-compat.spec")"
+if [ "$SPEC_VERSION" != "$MALEOON_VERSION" ]; then
+    echo "错误: 版本号不一致 (spec=${SPEC_VERSION} vs lib-common=${MALEOON_VERSION})" >&2
+    exit 1
+fi
+
+VERSION="$MALEOON_VERSION"
 PKG_VER="${VERSION}-1"
 ARCH="arm64"
 LIBDIR="/usr/lib/aarch64-linux-gnu"
@@ -20,29 +29,7 @@ if [ ! -f "$REPO_DIR/blobs/usr/lib64/maleoon910/libGFX_hisi.so.0.8.0" ]; then
     exit 1
 fi
 
-for req in \
-    config/glvnd/egl_vendor.d/10_maleoon910.json \
-    config/environment.d/90-kwin-hisi-drm.conf \
-    config/ld.so.conf.d/99-maleoon910.conf \
-    config/profile.d/kwin-hisi-drm.sh \
-    config/systemd/user/plasma-kwin_wayland.service.d/10-maleoon910.conf \
-    config/systemd/user/plasma-login-kwin_wayland.service.d/10-maleoon910.conf \
-    config/systemd/user/plasma-login.service.d/10-maleoon910.conf \
-    config/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf \
-    config/systemd-system/maleoon910-flatpak-gl.service \
-    config/udev/rules.d/99-hvgr-maleoon.rules \
-    config/vulkan/icd.d/maleoon_vulkan.json \
-    config/xdg/plasma-workspace/env/90-maleoon910.sh \
-    config/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh \
-    scripts/verify.sh \
-    scripts/sync-flatpak-gl.sh \
-    scripts/plasma-keyboard-wrapper.sh \
-    scripts/kwin-safety-margin-generator.py; do
-    if [ ! -f "$REPO_DIR/$req" ]; then
-        echo "错误: 仓库文件缺失: $REPO_DIR/$req（请重新拉取完整仓库）" >&2
-        exit 1
-    fi
-done
+maleoon_check_repo_files "$REPO_DIR"
 
 WORK="$(mktemp -d /tmp/maleoon910-debbuild.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
@@ -59,7 +46,7 @@ make -C "$SRC_STAGE" LIBDIR="$LIBDIR" clean all
 echo "[2/3] 组装 Debian/Ubuntu (${ARCH}) 软件包目录结构..."
 mkdir -p \
     "${PKG_ROOT}${LIBDIR}/maleoon910" \
-    "${PKG_ROOT}${LIBDIR}/maleoon910-gles/src" \
+    "${PKG_ROOT}${LIBDIR}/maleoon910-gles" \
     "${PKG_ROOT}${LIBDIR}/gbm" \
     "${PKG_ROOT}/usr/share/glvnd/egl_vendor.d" \
     "${PKG_ROOT}/usr/share/maleoon910-wayland-compat/firmware" \
@@ -84,25 +71,21 @@ install -Dm644 "$SRC_STAGE/config/glvnd/egl_vendor.d/10_maleoon910.json" "${PKG_
 install -Dm755 "$SRC_STAGE/build/libmaleoon_wl_shim.so" "${PKG_ROOT}${LIBDIR}/maleoon910-gles/libmaleoon_wl_shim.so"
 install -Dm755 "$SRC_STAGE/build/libmaleoon_wl_bridge.so" "${PKG_ROOT}${LIBDIR}/maleoon910-gles/libmaleoon_wl_bridge.so"
 install -Dm755 "$SRC_STAGE/build/libmaleoon_kwin_drm_shim.so" "${PKG_ROOT}${LIBDIR}/maleoon910-gles/libmaleoon_kwin_drm_shim.so"
-cp -a --no-preserve=ownership "$SRC_STAGE/src/"*.c "$SRC_STAGE/src/"*.h "$SRC_STAGE/Makefile" "${PKG_ROOT}${LIBDIR}/maleoon910-gles/src/"
 
 for d in environment.d ld.so.conf.d profile.d systemd udev xdg; do
     mkdir -p "${PKG_ROOT}/etc/$d"
     cp -a --no-preserve=ownership "$SRC_STAGE/config/$d/." "${PKG_ROOT}/etc/$d/"
 done
 
-for cfg in \
-    "${PKG_ROOT}/etc/ld.so.conf.d/99-maleoon910.conf" \
-    "${PKG_ROOT}/etc/systemd/user/plasma-login.service.d/10-maleoon910.conf" \
-    "${PKG_ROOT}/etc/systemd/user/plasma-wallpaper.service.d/10-maleoon910.conf"; do
-    [ -f "$cfg" ] && sed -i "s|/usr/lib64|${LIBDIR}|g" "$cfg"
-done
+maleoon_rewrite_libdir_configs "$PKG_ROOT" "$LIBDIR"
 chmod 755 "${PKG_ROOT}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh"
 
+install -Dm644 "$SRC_STAGE/scripts/lib-common.sh" "${PKG_ROOT}/usr/libexec/maleoon910-lib.sh"
+install -Dm755 "$SRC_STAGE/scripts/maleoon910-run.sh" "${PKG_ROOT}/usr/bin/maleoon910-run"
 install -Dm755 "$SRC_STAGE/scripts/verify.sh" "${PKG_ROOT}/usr/bin/maleoon910-verify"
 install -Dm755 "$SRC_STAGE/scripts/sync-flatpak-gl.sh" "${PKG_ROOT}/usr/libexec/maleoon910-sync-flatpak-gl"
 install -Dm755 "$SRC_STAGE/scripts/plasma-keyboard-wrapper.sh" "${PKG_ROOT}/usr/libexec/maleoon910-bin/plasma-keyboard"
-install -Dm755 "$SRC_STAGE/scripts/kwin-safety-margin-generator.py" "${PKG_ROOT}/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin"
+install -Dm755 "$SRC_STAGE/build/maleoon910-kwin-margin" "${PKG_ROOT}/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin"
 install -Dm644 "$SRC_STAGE/config/systemd-system/maleoon910-flatpak-gl.service" "${PKG_ROOT}/usr/lib/systemd/system/maleoon910-flatpak-gl.service"
 install -Dm644 "$SRC_STAGE/README.md" "${PKG_ROOT}/usr/share/doc/maleoon910-wayland-compat/README.md"
 install -Dm644 "$SRC_STAGE/LICENSE" "${PKG_ROOT}/usr/share/doc/maleoon910-wayland-compat/copyright"
@@ -116,7 +99,7 @@ Section: non-free/libs
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
-Depends: libegl1, libgles2, libgbm1, libwayland-client0, libwayland-egl1, libdrm2
+Depends: libegl1, libgles2, libgbm1, libwayland-client0, libwayland-server0, libwayland-egl1, libdrm2
 Recommends: mesa-utils, vulkan-tools
 Maintainer: maleoon910-wayland-compat contributors <noreply@github.com>
 Homepage: https://github.com/meanlint/maleoon910-wayland-compat
@@ -145,21 +128,14 @@ interest-noawait /usr/bin/flatpak
 interest-noawait /usr/bin/kwin_wayland
 EOF
 
-cat > "$PKG_ROOT/DEBIAN/postinst" <<'EOF'
+cat > "$PKG_ROOT/DEBIAN/postinst" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-
-owned_by_other_pkg() {
-    local path="$1" out
-    out="$(dpkg-query -S "$path" 2>/dev/null || true)"
-    [ -n "$out" ] || return 1
-    printf '%s\n' "$out" | awk -F: '{print $1}' | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
-        | grep -vqE '^(maleoon910-wayland-compat(:arm64)?|)$'
-}
+source /usr/libexec/maleoon910-lib.sh
 
 sync_shared_assets() {
     mkdir -p /var/lib/maleoon910-wayland-compat
-    if owned_by_other_pkg /vendor/firmware/jmcp_riscv_cf.bin && [ -f /vendor/firmware/jmcp_riscv_cf.bin ]; then
+    if maleoon_dpkg_owned_by_other /vendor/firmware/jmcp_riscv_cf.bin && [ -f /vendor/firmware/jmcp_riscv_cf.bin ]; then
         rm -f /var/lib/maleoon910-wayland-compat/managed-firmware
     else
         mkdir -p /vendor/firmware
@@ -167,7 +143,7 @@ sync_shared_assets() {
         touch /var/lib/maleoon910-wayland-compat/managed-firmware
     fi
 
-    if owned_by_other_pkg /etc/vulkan/icd.d/maleoon_vulkan.json && [ -f /etc/vulkan/icd.d/maleoon_vulkan.json ]; then
+    if maleoon_dpkg_owned_by_other /etc/vulkan/icd.d/maleoon_vulkan.json && [ -f /etc/vulkan/icd.d/maleoon_vulkan.json ]; then
         rm -f /var/lib/maleoon910-wayland-compat/managed-vulkan-icd
     else
         mkdir -p /etc/vulkan/icd.d
@@ -176,56 +152,15 @@ sync_shared_assets() {
     fi
 }
 
-configure_kwin_ams() {
-    local kwin_needs_ams_shim=0 lib ver maj rest min
-    for lib in /usr/lib/aarch64-linux-gnu/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/libkwin.so.6.*; do
-        if [ -f "$lib" ] && [ ! -L "$lib" ]; then
-            ver="${lib##*libkwin.so.}"
-            maj="${ver%%.*}"
-            rest="${ver#*.}"
-            min="${rest%%.*}"
-            if [ "$maj" -eq 6 ] 2>/dev/null && [ "$min" -le 3 ] 2>/dev/null; then
-                kwin_needs_ams_shim=1
-            fi
-            break
-        fi
-    done
-
-    rm -f /etc/environment.d/91-kwin-hisi-drm-no-ams.conf \
-          /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf
-
-    if [ "$kwin_needs_ams_shim" -eq 1 ]; then
-        mkdir -p /etc/systemd/user/plasma-kwin_wayland.service.d
-        cat > /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf <<'CONF'
-[Service]
-# Clear UnsetEnvironment=LD_PRELOAD from 10-maleoon910.conf so ONLY the tiny
-# kwin_wayland DRM capability shim is preloaded (hisi/kirin DRM fds only,
-# self-stripped from LD_PRELOAD inside kwin_wayland so children stay clean).
-UnsetEnvironment=
-Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/maleoon910-gles/libmaleoon_kwin_drm_shim.so"
-CONF
-        if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
-            setcap -r /usr/bin/kwin_wayland 2>/dev/null || true
-        fi
-    else
-        rm -f /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf
-        if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
-            if [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
-                setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
-            fi
-        fi
-    fi
-}
-
-if [ "${1:-}" = "triggered" ]; then
-    configure_kwin_ams
+if [ "\${1:-}" = "triggered" ]; then
+    maleoon_configure_kwin_ams "" "${LIBDIR}" || true
     if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
         /usr/libexec/maleoon910-sync-flatpak-gl install --rpm-hook || true
     fi
     exit 0
 fi
 
-if [ "${1:-}" != "configure" ]; then
+if [ "\${1:-}" != "configure" ]; then
     exit 0
 fi
 
@@ -237,13 +172,13 @@ if command -v udevadm >/dev/null 2>&1; then
 fi
 
 sync_shared_assets
-configure_kwin_ams
+maleoon_configure_kwin_ams "" "${LIBDIR}" || true
 
 if command -v systemctl >/dev/null 2>&1; then
     systemctl enable maleoon910-flatpak-gl.service >/dev/null 2>&1 || true
 else
     mkdir -p /etc/systemd/system/multi-user.target.wants
-    ln -sf /usr/lib/systemd/system/maleoon910-flatpak-gl.service \
+    ln -sf /usr/lib/systemd/system/maleoon910-flatpak-gl.service \\
         /etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service
 fi
 
@@ -255,6 +190,7 @@ EOF
 cat > "$PKG_ROOT/DEBIAN/prerm" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+[ -f /usr/libexec/maleoon910-lib.sh ] && source /usr/libexec/maleoon910-lib.sh
 
 if [ "${1:-}" = "remove" ]; then
     if command -v systemctl >/dev/null 2>&1; then
@@ -263,10 +199,8 @@ if [ "${1:-}" = "remove" ]; then
     rm -f /etc/systemd/system/multi-user.target.wants/maleoon910-flatpak-gl.service
     rm -f /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf \
           /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf
-    if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
-        if [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
-            setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
-        fi
+    if declare -F maleoon_restore_kwin_cap >/dev/null 2>&1; then
+        maleoon_restore_kwin_cap ""
     fi
     if [ -x /usr/libexec/maleoon910-sync-flatpak-gl ]; then
         /usr/libexec/maleoon910-sync-flatpak-gl uninstall --rpm-hook || true
@@ -274,29 +208,24 @@ if [ "${1:-}" = "remove" ]; then
 fi
 EOF
 
-cat > "$PKG_ROOT/DEBIAN/postrm" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-
-owned_by_other_pkg() {
-    local path="$1" out
-    out="$(dpkg-query -S "$path" 2>/dev/null || true)"
-    [ -n "$out" ] || return 1
-    printf '%s\n' "$out" | awk -F: '{print $1}' | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
-        | grep -vqE '^(maleoon910-wayland-compat(:arm64)?|)$'
-}
+# postrm runs after package files (including /usr/libexec/maleoon910-lib.sh) have
+# been removed by dpkg, so embed lib-common.sh directly at build time (zero repo duplication).
+{
+    printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' ''
+    cat "$REPO_DIR/scripts/lib-common.sh"
+    cat <<'EOF'
 
 /sbin/ldconfig
 
 if [ "${1:-}" = "remove" ] || [ "${1:-}" = "purge" ]; then
     if [ -f /var/lib/maleoon910-wayland-compat/managed-firmware ]; then
-        if ! owned_by_other_pkg /vendor/firmware/jmcp_riscv_cf.bin; then
+        if ! maleoon_dpkg_owned_by_other /vendor/firmware/jmcp_riscv_cf.bin; then
             rm -f /vendor/firmware/jmcp_riscv_cf.bin
         fi
         rm -f /var/lib/maleoon910-wayland-compat/managed-firmware
     fi
     if [ -f /var/lib/maleoon910-wayland-compat/managed-vulkan-icd ]; then
-        if ! owned_by_other_pkg /etc/vulkan/icd.d/maleoon_vulkan.json; then
+        if ! maleoon_dpkg_owned_by_other /etc/vulkan/icd.d/maleoon_vulkan.json; then
             rm -f /etc/vulkan/icd.d/maleoon_vulkan.json
         fi
         rm -f /var/lib/maleoon910-wayland-compat/managed-vulkan-icd
@@ -309,26 +238,12 @@ if [ "${1:-}" = "purge" ]; then
           /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf
     rm -rf /var/lib/maleoon910-wayland-compat
 elif [ "${1:-}" = "remove" ]; then
-    for lib in /usr/lib/aarch64-linux-gnu/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/libkwin.so.6.*; do
-        if [ -f "$lib" ] && [ ! -L "$lib" ]; then
-            ver="${lib##*libkwin.so.}"
-            maj="${ver%%.*}"
-            rest="${ver#*.}"
-            min="${rest%%.*}"
-            if [ "$maj" -eq 6 ] 2>/dev/null && [ "$min" -le 3 ] 2>/dev/null; then
-                mkdir -p /etc/environment.d
-                cat > /etc/environment.d/91-kwin-hisi-drm-no-ams.conf <<'CONF'
-# Preserved on remove for KWin <= 6.3 on Kirin 9000C (hisi-dpu) so stock Mesa
-# KDE Wayland still boots without libmaleoon_kwin_drm_shim.so (apt purge removes it).
-KWIN_DRM_NO_AMS=1
-CONF
-                echo "提示: 已写入 /etc/environment.d/91-kwin-hisi-drm-no-ams.conf，避免 KWin <= 6.3 退回开源 Mesa 后黑屏（apt purge 可彻底清除）。"
-            fi
-            break
-        fi
-    done
+    if maleoon_write_kwin_no_ams_fallback "" "apt purge"; then
+        echo "提示: 已写入 /etc/environment.d/91-kwin-hisi-drm-no-ams.conf，避免 KWin <= 6.3 退回开源 Mesa 后黑屏（apt purge 可彻底清除）。"
+    fi
 fi
 EOF
+} > "$PKG_ROOT/DEBIAN/postrm"
 
 chmod 755 "$PKG_ROOT/DEBIAN/postinst" "$PKG_ROOT/DEBIAN/prerm" "$PKG_ROOT/DEBIAN/postrm"
 

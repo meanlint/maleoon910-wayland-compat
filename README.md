@@ -13,7 +13,7 @@
 
 ---
 
-## 工作原理（v1.2.13 原生插件 + Flatpak GL 扩展架构）
+## 工作原理（v1.3.0 原生插件 + Flatpak GL 扩展架构）
 
 华为 Maleoon 910 的原厂闭源用户态驱动（`libGFX_hisi.so.0.8.0` / `libhvgr.so`）最初面向旧版 Wayland/UKUI 环境构建。本项目彻底放弃了容易与 Mesa/GLX 冲突的 `LD_LIBRARY_PATH` 覆盖，改用 Linux 标准图形插件接口与标准 Flatpak GL 扩展无缝接入系统图形栈：
 
@@ -28,7 +28,7 @@
    - 当任意非 X Server 进程（`kwin_wayland`、`Plasma Login`、`QtWebEngine` / Chromium / Electron、`xdg-desktop-portal`）通过系统原生 `libgbm.so.1` 打开内核驱动名为 `hisi-dpu` 的 DRM 节点时，系统 `libgbm.so.1` 自动加载 `hisi-dpu_gbm.so`；对 X Server 进程（`Xorg` / `Xwayland` 等）主动返回 `NULL` 交回 Mesa。
    - 补齐 `DRM_FORMAT_MOD_INVALID` 回退、HEBC 2-plane 平面数查询、`drmPrimeHandleToFD` 回退、`gbm_surface` 前缓冲 `user_data` 跨帧持久化（兼容 KWin `DrmFramebuffer` 缓存），以及 `gbm_bo_import(GBM_BO_IMPORT_FD_MODIFIER)` 对线性 `modifier == 0` 缓冲自动回退 `GBM_BO_IMPORT_FD`（绕过 `libGFX_hisi` 拒绝 `modifier is 0` 导致 Chromium / Electron Ozone Wayland 应用黑屏无画面的缺陷）。
    - 彻底消除 QtWebEngine / Chromium `NativePixmap` 分配失败崩溃，**不再需要 `QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu-compositing`**。
-3. **私有 Wayland 缓冲协议零拷贝桥接（`src/maleoon_wl_bridge.c` → `<libdir>/maleoon910-gles/libmaleoon_wl_bridge.so`）**
+3. **私有 Wayland 缓冲协议零拷贝桥接（`src/wl_bridge_{main,dmabuf,xdg}.c` → `<libdir>/maleoon910-gles/libmaleoon_wl_bridge.so`）**
    - 因现代合成器（KWin 6）移除了旧版 `wl_drm`，客户端仍需通过 `LD_PRELOAD` 加载该桥接库，将 `libGFX_hisi` 发出的私有 `maleoon_buffer_sharing` (v5) 协议实时翻译为标准 `zwp_linux_dmabuf_v1`（含华为 HEBC 32×4 双平面 modifier `0x0900000000000002` 布局还原），实现客户端到合成器零拷贝提交。
    - 重定向 `drmOpen(NULL, "dpu_drm")` 至 `/dev/dri/renderD128` 绕过非 root `DRM_MASTER` 认证限制；兼容 `dlopen(..., RTLD_LOCAL)` 加载 Wayland 的插件程序（如 `fcitx5`）。
    - 内置 `wl_proxy` 延迟销毁引用计数、LIFO `atexit()` 退出期保护（根除 `libGFX_hisi` 析构函数在 `wl_display_disconnect()` 之后触发 UAF 段错误，使原生 Firefox `gfxtest` 正常返回 0 并开箱启用硬件 WebRender + WebGL 1/2），以及 **`xdg_surface` 全周期 `ack_configure` 守卫**（按 `(wl_display, wl_proxy_get_id)` 追踪以兼容 Qt 6 `wl_proxy_create_wrapper`，覆盖全部 8 个 `wl_proxy_marshal*` 入口，仅在 `ack_configure` 置位并兼容 `attach(NULL)+commit` 解映射复位与残留缓冲清理，在原自定义队列或默认队列上安全回收被拦截的 `wl_buffer`，根除 `plasmashell` 弹窗/通知切换触发 `xdg_surface: error 3: attached a buffer before configure event` 闪退）。
@@ -38,7 +38,7 @@
    - RPM `%posttrans` / `%filetriggerin`、DEB `postinst` / `triggers` 与 systemd 开机服务（`maleoon910-flatpak-gl.service`，每次开机轻量核对 6 个核心库指纹并在驱动变更时自动刷新）共同维护扩展生命周期；默认开启系统级 `flatpak override --system`（`--device=all` 与沙箱内 `libmaleoon_wl_bridge.so`）以便桌面应用开箱即用，也支持 `--no-global-override` / `--app <app-id>` 按应用精准注入（注：全局模式下极少数不挂载 GL 扩展的纯 CLI Flatpak Runtime 会由 `ld.so` 打印一条无害的预加载告警）。
 5. **KWin / `hisi-dpu` / 虚拟键盘 / Xwayland 最小化配置（`config/`）**
    - **`KWIN_DRM_USE_MODIFIERS=0`（以及 KWin ≤ 6.3 专用精准 AMS 垫片 `libmaleoon_kwin_drm_shim.so`）**：解决 `hisi-dpu` 内核驱动声明 `ADDFB2_MODIFIERS=1` 但平面 `IN_FORMATS` blob 仅含 0 个 modifier 导致的 KWin 6 黑屏问题。KWin ≥ 6.4（如 Fedora 45 Plasma 6.8）直接通过 `KWIN_DRM_USE_MODIFIERS=0` 满血运行 Atomic Mode Setting 且完整保留 `cap_sys_nice+ep`；针对 KWin ≤ 6.3（如 Debian 13 Plasma 6.3.6）的 `DrmPlane::init()` 忽略 `KWIN_DRM_USE_MODIFIERS=0` 缺陷，安装脚本 / DEB 会自动仅对 `kwin_wayland` 预加载极简 `libmaleoon_kwin_drm_shim.so`（通过 `DRM_IOCTL_VERSION` 仅对 `hisi`/`kirin` DRM 节点拦截 `DRM_CAP_ADDFB2_MODIFIERS -> 0`、不误伤副卡，且在进入 `kwin_wayland` 时由库构造函数自动从 `LD_PRELOAD` 剔除自身、零子进程泄漏），使 KWin ≤ 6.3 同样运行在完整的 **Atomic Mode Setting** 下，彻底消除传统 KMS（`KWIN_DRM_NO_AMS=1`）下的光标闪烁与显示不全，并通过 `dpkg` 触发器在 `kwin-wayland` 升级至 ≥ 6.4 后自动撤除垫片并恢复 `/usr/bin/kwin_wayland` 的 `cap_sys_nice+ep`。
-   - **KWin ≥ 6.4 刷新率自适应提交裕量（`scripts/kwin-safety-margin-generator.py` → `/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin`）**：解决 KWin 6.4+（如 Fedora 45 Plasma 6.8）`DrmCommitThread` 默认仅在 vblank 前 `1.0 ms` 提交原子翻页、超出华为 `hisi-dpu` 锁存窗口导致 60Hz 屏幕整机锁死在 `30 FPS` 的问题。每次会话启动时自动读取当前显示器刷新率（优先读取 `~/.config/kwinoutputconfig.json`，新用户/登录界面自动回退探测 DRM 接口首选模式），按 `clamp(0.36 × 帧周期, 3000, 6000) μs` 动态计算 `KWIN_DRM_OVERRIDE_SAFETY_MARGIN`（60Hz → `6000 μs` 实测恢复满血 `60 FPS` / `99.74%` 命中率、75Hz → `4800 μs`、100Hz → `3600 μs`、120Hz+ → `3000 μs`），兼顾满帧与高刷屏渲染余量，且自动尊重用户手动覆盖、对 KWin ≤ 6.3 无侵入。
+   - **KWin ≥ 6.4 刷新率自适应提交裕量（`src/maleoon_kwin_margin.c` → `/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin`）**：零依赖原生 C 生成器（< 1 ms 启动），解决 KWin 6.4+（如 Fedora 45 Plasma 6.8）`DrmCommitThread` 默认仅在 vblank 前 `1.0 ms` 提交原子翻页、超出华为 `hisi-dpu` 锁存窗口导致 60Hz 屏幕整机锁死在 `30 FPS` 的问题。每次会话启动时自动匹配当前已连接的物理 DRM 接口与 `~/.config/kwinoutputconfig.json`（新用户/登录界面自动回退探测 DRM 接口首选模式），按 `clamp(0.36 × 帧周期, 3000, 6000) μs` 动态计算 `KWIN_DRM_OVERRIDE_SAFETY_MARGIN`（60Hz → `6000 μs` 实测恢复满血 `60 FPS` / `99.74%` 命中率、75Hz → `4800 μs`、100Hz → `3600 μs`、120Hz+ → `3000 μs`），兼顾满帧与高刷屏渲染余量，支持 Plasma 6.4+ 及未来 Plasma 7+，自动尊重用户手动覆盖、对 KWin ≤ 6.3 无侵入。
    - **`KWIN_COMPOSE=O2ES` 与 `KWIN_DISABLE_VULKAN=1`**：强制 KWin 合成器使用 Maleoon 910 GLES 3.2，防止抢占 `/dev/dri/card0`（不影响客户端应用正常使用 Vulkan 1.2）。
    - **`XWAYLAND_NO_GLAMOR=1`**：上游发行版 `Xwayland` 缺少华为/麒麟原厂 `glamor_get_soc_type` 补丁，使用 `wl_shm` 提交可彻底避免 24-bit `XR24` X11 窗口（如蓝信等）花屏，同时 X11 3D/GLX/EGL 应用通过 GLVND 自动走 Mesa `llvmpipe`（OpenGL 4.6）。
    - **完整保留 `kwin_wayland` 的 `cap_sys_nice+ep` 并兼容 `plasma-keyboard`**：因不再使用 `LD_LIBRARY_PATH`，无需剥离系统二进制文件能力位；通过在登录与用户会话 KWin drop-in 中前置 `PATH=/usr/libexec/maleoon910-bin:...`（不覆写上游 `ExecStart=`），解决 `AT_SECURE=1` 剥离 `LD_PRELOAD` 导致 `plasma-keyboard` 崩溃的问题。
@@ -166,6 +166,7 @@ vulkaninfo --summary
   sudo /usr/libexec/maleoon910-sync-flatpak-gl uninstall
   sudo /usr/libexec/maleoon910-sync-flatpak-gl install --no-global-override --app com.github.tchx84.Flatseal
   ```
+- **非 KDE Wayland 桌面（GNOME / Sway / Hyprland 等）**：GLVND 与 GBM 插件自动生效，需要硬件加速的 Wayland 客户端可通过内置启动器 `maleoon910-run <应用>` 注入零拷贝协议桥接库。
 - **仅临时关闭客户端协议桥接（保留 KWin 硬合成）**：`sudo rm -f /etc/xdg/plasma-workspace/env/90-maleoon910.sh`
 - **完整卸载**：
   - Fedora (RPM)：`sudo dnf remove maleoon910-wayland-compat`

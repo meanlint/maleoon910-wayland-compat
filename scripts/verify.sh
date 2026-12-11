@@ -3,6 +3,18 @@
 # MIT License — maleoon910-wayland-compat
 set -u
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -f /usr/libexec/maleoon910-lib.sh ]; then
+    # shellcheck source=/usr/libexec/maleoon910-lib.sh
+    source /usr/libexec/maleoon910-lib.sh
+elif [ -f "${SCRIPT_DIR}/lib-common.sh" ]; then
+    # shellcheck source=scripts/lib-common.sh
+    source "${SCRIPT_DIR}/lib-common.sh"
+else
+    echo "错误: 缺少 maleoon910-lib.sh 公共库" >&2
+    exit 1
+fi
+
 PASS=0
 WARN=0
 FAIL=0
@@ -11,24 +23,9 @@ pass() { printf '[PASS] %s\n' "$1"; PASS=$((PASS + 1)); }
 warn() { printf '[WARN] %s\n' "$1"; WARN=$((WARN + 1)); }
 fail() { printf '[FAIL] %s\n' "$1"; FAIL=$((FAIL + 1)); }
 
-detect_libdir() {
-    if [ -n "${MALEOON_LIBDIR:-}" ]; then
-        echo "${MALEOON_LIBDIR%/}"
-        return
-    fi
-    local d
-    for d in /usr/lib64 /usr/lib/aarch64-linux-gnu /usr/lib; do
-        if [ -f "${d}/libEGL_maleoon910.so.0" ] || [ -f "${d}/maleoon910/libGFX_hisi.so.0.8.0" ]; then
-            echo "$d"
-            return
-        fi
-    done
-    echo "/usr/lib64"
-}
+LIBDIR="$(maleoon_detect_installed_libdir)"
 
-LIBDIR="$(detect_libdir)"
-
-echo "=== Maleoon 910 Wayland Compat Self-Check (v1.2.13 GLVND + Native GBM + Flatpak GL) ==="
+echo "=== Maleoon 910 Wayland Compat Self-Check (v${MALEOON_VERSION} GLVND + Native GBM + Flatpak GL) ==="
 echo "Kernel: $(uname -r)  LIBDIR: ${LIBDIR}"
 
 # 1. Kernel & device nodes
@@ -88,43 +85,37 @@ if [ -f "$PK_DESKTOP" ]; then
     fi
 fi
 
-# Check KWin <= 6.3 AMS shim configuration
-for _kwin_lib in "${LIBDIR}"/libkwin.so.6.* /usr/lib64/libkwin.so.6.* /usr/lib/aarch64-linux-gnu/libkwin.so.6.*; do
-    if [ -f "$_kwin_lib" ] && [ ! -L "$_kwin_lib" ]; then
-        _kv="${_kwin_lib##*libkwin.so.}"
-        _kmaj="${_kv%%.*}"
-        _krest="${_kv#*.}"
-        _kmin="${_krest%%.*}"
-        if [ "$_kmaj" -eq 6 ] 2>/dev/null && [ "$_kmin" -le 3 ] 2>/dev/null; then
-            if [ -f "${LIBDIR}/maleoon910-gles/libmaleoon_kwin_drm_shim.so" ] && \
-               grep -qs 'libmaleoon_kwin_drm_shim.so' /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf 2>/dev/null; then
-                if command -v getcap >/dev/null 2>&1 && [ -n "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
-                    warn "KWin ${_kv} <= 6.3 AMS shim configured, but /usr/bin/kwin_wayland still has file capabilities (run: sudo setcap -r /usr/bin/kwin_wayland)"
-                else
-                    pass "KWin ${_kv} <= 6.3 detected with hisi-dpu Atomic Mode Setting shim (libmaleoon_kwin_drm_shim.so)"
-                fi
-            elif grep -qs 'KWIN_DRM_NO_AMS=1' /etc/environment.d/91-kwin-hisi-drm-no-ams.conf /etc/environment.d/90-kwin-hisi-drm.conf 2>/dev/null; then
-                warn "KWin ${_kv} <= 6.3 is using legacy KMS (KWIN_DRM_NO_AMS=1); upgrade to v1.2.11 AMS shim to avoid cursor flicker"
+# Check KWin version-specific workarounds (<= 6.3 AMS shim, >= 6.4 safety-margin generator)
+if _kwin_info="$(maleoon_detect_kwin_version "" 2>/dev/null)"; then
+    read -r _kv _kmaj _kmin <<< "$_kwin_info"
+    if [ "$_kmaj" -eq 6 ] 2>/dev/null && [ "$_kmin" -le 3 ] 2>/dev/null; then
+        if [ -f "${LIBDIR}/maleoon910-gles/libmaleoon_kwin_drm_shim.so" ] && \
+           grep -qs 'libmaleoon_kwin_drm_shim.so' /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf 2>/dev/null; then
+            if command -v getcap >/dev/null 2>&1 && [ -n "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
+                warn "KWin ${_kv} <= 6.3 AMS shim configured, but /usr/bin/kwin_wayland still has file capabilities (run: sudo setcap -r /usr/bin/kwin_wayland)"
             else
-                warn "KWin ${_kv} <= 6.3 detected without AMS shim or KWIN_DRM_NO_AMS=1 (hisi-dpu IN_FORMATS bug may cause black screen)"
+                pass "KWin ${_kv} <= 6.3 detected with hisi-dpu Atomic Mode Setting shim (libmaleoon_kwin_drm_shim.so)"
             fi
-        elif [ "$_kmaj" -gt 6 ] 2>/dev/null || { [ "$_kmaj" -eq 6 ] 2>/dev/null && [ "$_kmin" -ge 4 ] 2>/dev/null; }; then
-            if [ -x /usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin ]; then
-                _gen_out="$(/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin 2>/dev/null || true)"
-                if [ -n "${KWIN_DRM_OVERRIDE_SAFETY_MARGIN:-}" ]; then
-                    pass "KWin ${_kv} >= 6.4 running with KWIN_DRM_OVERRIDE_SAFETY_MARGIN=${KWIN_DRM_OVERRIDE_SAFETY_MARGIN} (60+ FPS hisi-dpu pacing)"
-                elif [ -n "$_gen_out" ]; then
-                    pass "KWin ${_kv} >= 6.4 auto safety-margin generator ready (${_gen_out}; takes effect on next login)"
-                else
-                    warn "KWin ${_kv} >= 6.4 safety-margin generator returned empty output"
-                fi
-            else
-                warn "KWin ${_kv} >= 6.4 missing 90-maleoon910-kwin-margin generator (default 1ms safety margin locks hisi-dpu to 30 FPS)"
-            fi
+        elif grep -qs 'KWIN_DRM_NO_AMS=1' /etc/environment.d/91-kwin-hisi-drm-no-ams.conf /etc/environment.d/90-kwin-hisi-drm.conf 2>/dev/null; then
+            warn "KWin ${_kv} <= 6.3 is using legacy KMS (KWIN_DRM_NO_AMS=1); upgrade to AMS shim to avoid cursor flicker"
+        else
+            warn "KWin ${_kv} <= 6.3 detected without AMS shim or KWIN_DRM_NO_AMS=1 (hisi-dpu IN_FORMATS bug may cause black screen)"
         fi
-        break
+    elif [ "$_kmaj" -gt 6 ] 2>/dev/null || { [ "$_kmaj" -eq 6 ] 2>/dev/null && [ "$_kmin" -ge 4 ] 2>/dev/null; }; then
+        if [ -x /usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin ]; then
+            _gen_out="$(/usr/lib/systemd/user-environment-generators/90-maleoon910-kwin-margin 2>/dev/null || true)"
+            if [ -n "${KWIN_DRM_OVERRIDE_SAFETY_MARGIN:-}" ]; then
+                pass "KWin ${_kv} >= 6.4 running with KWIN_DRM_OVERRIDE_SAFETY_MARGIN=${KWIN_DRM_OVERRIDE_SAFETY_MARGIN} (60+ FPS hisi-dpu pacing)"
+            elif [ -n "$_gen_out" ]; then
+                pass "KWin ${_kv} >= 6.4 auto safety-margin generator ready (${_gen_out}; takes effect on next login)"
+            else
+                warn "KWin ${_kv} >= 6.4 safety-margin generator returned empty output"
+            fi
+        else
+            warn "KWin ${_kv} >= 6.4 missing 90-maleoon910-kwin-margin generator (default 1ms safety margin locks hisi-dpu to 30 FPS)"
+        fi
     fi
-done
+fi
 
 # 3. Session environment
 if [ "${XDG_SESSION_TYPE:-}" = "wayland" ]; then

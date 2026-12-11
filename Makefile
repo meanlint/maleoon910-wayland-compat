@@ -12,32 +12,47 @@ PLUGIN_DEFINES = -DMALEOON_DIR='"$(RUNTIME_MALEOON_DIR)"' \
 PLUGIN_LDFLAGS = -ldl -lpthread -Wl,-z,nodelete \
                  -Wl,-rpath,'$(RUNTIME_MALEOON_DIR):$(RUNTIME_SHIM_DIR):$$ORIGIN:$$ORIGIN/..'
 
+WL_BRIDGE_SRCS = \
+	src/wl_bridge_main.c \
+	src/wl_bridge_dmabuf.c \
+	src/wl_bridge_xdg.c
+
+WL_BRIDGE_HDRS = \
+	src/wl_bridge_internal.h \
+	src/maleoon_drm.h \
+	src/maleoon_proc.h \
+	src/maleoon_ref_table.h
+
 TARGETS = \
 	$(BUILD_DIR)/libmaleoon_wl_shim.so \
 	$(BUILD_DIR)/libmaleoon_wl_bridge.so \
 	$(BUILD_DIR)/libmaleoon_kwin_drm_shim.so \
 	$(BUILD_DIR)/libEGL_maleoon910.so.0 \
-	$(BUILD_DIR)/hisi-dpu_gbm.so
+	$(BUILD_DIR)/hisi-dpu_gbm.so \
+	$(BUILD_DIR)/maleoon910-kwin-margin
 
 all: $(TARGETS)
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/libmaleoon_wl_shim.so: src/maleoon_wl_shim.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -shared -Wl,-soname,libmaleoon_wl_shim.so -Wl,-z,nodelete $< -lpthread -o $@
+$(BUILD_DIR)/libmaleoon_wl_shim.so: src/maleoon_wl_shim.c src/maleoon_ref_table.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -Isrc -shared -Wl,-soname,libmaleoon_wl_shim.so -Wl,-z,nodelete $< -lpthread -o $@
 
-$(BUILD_DIR)/libmaleoon_wl_bridge.so: src/maleoon_wl_bridge.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -shared -Wl,-soname,libmaleoon_wl_bridge.so $< -ldl -lpthread -o $@
+$(BUILD_DIR)/libmaleoon_wl_bridge.so: $(WL_BRIDGE_SRCS) $(WL_BRIDGE_HDRS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -Isrc -shared -Wl,-soname,libmaleoon_wl_bridge.so $(WL_BRIDGE_SRCS) -ldl -lpthread -o $@
 
-$(BUILD_DIR)/libmaleoon_kwin_drm_shim.so: src/maleoon_kwin_drm_shim.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -shared -Wl,-soname,libmaleoon_kwin_drm_shim.so $< -ldl -o $@
+$(BUILD_DIR)/libmaleoon_kwin_drm_shim.so: src/maleoon_kwin_drm_shim.c src/maleoon_drm.h src/maleoon_proc.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -Isrc -shared -Wl,-soname,libmaleoon_kwin_drm_shim.so $< -ldl -o $@
 
-$(BUILD_DIR)/libEGL_maleoon910.so.0: src/maleoon_glvnd_egl.c src/maleoon_gbm_abi.h src/maleoon_proc.h | $(BUILD_DIR)
+$(BUILD_DIR)/libEGL_maleoon910.so.0: src/maleoon_glvnd_egl.c src/maleoon_drm.h src/maleoon_gbm_abi.h src/maleoon_proc.h src/maleoon_hisi_loader.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(PLUGIN_DEFINES) -Isrc -shared -Wl,-soname,libEGL_maleoon910.so.0 $< $(PLUGIN_LDFLAGS) -o $@
 
-$(BUILD_DIR)/hisi-dpu_gbm.so: src/maleoon_gbm_backend.c src/maleoon_gbm_abi.h src/maleoon_proc.h | $(BUILD_DIR)
+$(BUILD_DIR)/hisi-dpu_gbm.so: src/maleoon_gbm_backend.c src/maleoon_gbm_abi.h src/maleoon_proc.h src/maleoon_hisi_loader.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(PLUGIN_DEFINES) -Isrc -shared -Wl,-soname,hisi-dpu_gbm.so $< $(PLUGIN_LDFLAGS) -o $@
+
+$(BUILD_DIR)/maleoon910-kwin-margin: src/maleoon_kwin_margin.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -Isrc $< -ldl -o $@
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -1,7 +1,7 @@
 /*
  * MIT License — maleoon910-wayland-compat
  *
- * Process-role detection shared by hisi-dpu_gbm.so and libEGL_maleoon910.so.0.
+ * Shared process-role & debug-flag helpers for Maleoon 910 plugins and shims.
  *
  * Upstream Xorg / Xwayland glamor lacks Huawei's proprietary Maleoon / HEBC
  * patches and aborts during ScreenInit() with:
@@ -22,7 +22,27 @@
 #include <string.h>
 #include <unistd.h>
 
-static int maleoon_match_xserver_name(const char *name) {
+static inline int maleoon_has_hvgr(void) {
+    static int cached = -1;
+    int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (v < 0) {
+        v = (access("/dev/hvgr0", F_OK) == 0) ? 1 : 0;
+        __atomic_store_n(&cached, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+
+static inline int maleoon_debug_enabled(void) {
+    static int cached = -1;
+    int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (v < 0) {
+        v = (getenv("MALEOON_WL_DEBUG") != NULL) ? 1 : 0;
+        __atomic_store_n(&cached, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+
+static inline int maleoon_match_xserver_name(const char *name) {
     if (!name || !name[0]) return 0;
     const char *base = strrchr(name, '/');
     if (base) name = base + 1;
@@ -35,18 +55,19 @@ static int maleoon_match_xserver_name(const char *name) {
            strcmp(name, "Xnest") == 0;
 }
 
-static int maleoon_is_xserver_process(void) {
+static inline int maleoon_is_xserver_process(void) {
     static int cached = -1;
-    if (cached >= 0) return cached;
+    int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (v >= 0) return v;
 
     const char *allow = getenv("MALEOON_ALLOW_XSERVER");
     if (allow && strcmp(allow, "1") == 0) {
-        cached = 0;
+        __atomic_store_n(&cached, 0, __ATOMIC_RELAXED);
         return 0;
     }
 
     if (maleoon_match_xserver_name(program_invocation_short_name)) {
-        cached = 1;
+        __atomic_store_n(&cached, 1, __ATOMIC_RELAXED);
         return 1;
     }
 
@@ -55,12 +76,12 @@ static int maleoon_is_xserver_process(void) {
     if (n > 0) {
         exe[n] = '\0';
         if (maleoon_match_xserver_name(exe)) {
-            cached = 1;
+            __atomic_store_n(&cached, 1, __ATOMIC_RELAXED);
             return 1;
         }
     }
 
-    cached = 0;
+    __atomic_store_n(&cached, 0, __ATOMIC_RELAXED);
     return 0;
 }
 

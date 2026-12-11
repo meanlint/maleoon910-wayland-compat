@@ -1,7 +1,7 @@
 /*
  * MIT License — maleoon910-wayland-compat
  *
- * Native GLVND EGL Vendor ICD (/usr/lib64/libEGL_maleoon910.so.0), registered via
+ * Native GLVND EGL Vendor ICD (<libdir>/libEGL_maleoon910.so.0), registered via
  * /usr/share/glvnd/egl_vendor.d/10_maleoon910.json (priority ahead of 50_mesa.json).
  *
  * Features:
@@ -28,15 +28,10 @@
 #include <string.h>
 #include <unistd.h>
 
+#define MALEOON_LOG_TAG "GLVND-MALEOON"
+#include "maleoon_drm.h"
 #include "maleoon_gbm_abi.h"
-#include "maleoon_proc.h"
-
-#ifndef MALEOON_DIR
-#define MALEOON_DIR "/usr/lib64/maleoon910"
-#endif
-#ifndef MALEOON_SHIM_DIR
-#define MALEOON_SHIM_DIR "/usr/lib64/maleoon910-gles"
-#endif
+#include "maleoon_hisi_loader.h"
 
 typedef void *EGLDisplay;
 typedef void *EGLConfig;
@@ -137,53 +132,85 @@ struct upstream_wl_egl_window {
     void *surface;
 };
 
+struct hisi_egl_api {
+    __eglMustCastToProperFunctionPointerType (*eglGetProcAddress)(const char *);
+    EGLDisplay (*eglGetDisplay)(void *);
+    EGLBoolean (*eglTerminate)(EGLDisplay);
+    EGLBoolean (*eglChooseConfig)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *);
+    EGLContext (*eglCreateContext)(EGLDisplay, EGLConfig, EGLContext, const EGLint *);
+    EGLBoolean (*eglBindAPI)(EGLenum);
+    EGLSurface (*eglCreateWindowSurface)(EGLDisplay, EGLConfig, void *, const EGLint *);
+    EGLSurface (*eglCreatePixmapSurface)(EGLDisplay, EGLConfig, void *, const EGLint *);
+    EGLImageKHR (*eglCreateImageKHR)(EGLDisplay, EGLContext, EGLenum, void *, const EGLint *);
+    EGLBoolean (*eglDestroyImageKHR)(EGLDisplay, EGLImageKHR);
+    EGLSyncKHR (*eglCreateSyncKHR)(EGLDisplay, EGLenum, const EGLint *);
+    EGLBoolean (*eglDestroySyncKHR)(EGLDisplay, EGLSyncKHR);
+    EGLint (*eglClientWaitSyncKHR)(EGLDisplay, EGLSyncKHR, EGLint, EGLTimeKHR);
+    EGLint (*eglWaitSyncKHR)(EGLDisplay, EGLSyncKHR, EGLint);
+    EGLBoolean (*eglGetSyncAttribKHR)(EGLDisplay, EGLSyncKHR, EGLint, EGLint *);
+    EGLDisplay (*eglGetPlatformDisplayEXT)(EGLenum, void *, const EGLint *);
+    EGLSurface (*eglCreatePlatformWindowSurfaceEXT)(EGLDisplay, EGLConfig, void *, const EGLint *);
+    EGLBoolean (*eglQueryDmaBufFormatsEXT)(EGLDisplay, EGLint, EGLint *, EGLint *);
+    EGLBoolean (*eglQueryDmaBufModifiersEXT)(EGLDisplay, EGLint, EGLint, EGLuint64KHR *, EGLBoolean *, EGLint *);
+    void *(*wl_egl_window_create)(void *, int, int);
+    void (*wl_egl_window_resize)(void *, int, int, int, int);
+    void (*wl_egl_window_destroy)(void *);
+    void *(*gbm_create_device)(int);
+    const unsigned char *(*glGetString)(unsigned int);
+    void (*glShaderSource)(unsigned int, int, const char *const *, const int *);
+    unsigned int (*glGetGraphicsResetStatus)(void);
+};
+
 static const __EGLapiExports *g_exports = NULL;
 static __EGLvendorInfo *g_vendor = NULL;
 static uint32_t g_abi_minor = 0;
 static char maleoon_device_obj;
 
-static int dbg(void) {
-    static int d = -1;
-    if (d < 0) d = getenv("MALEOON_WL_DEBUG") ? 1 : 0;
-    return d;
-}
+static struct hisi_egl_api g_api;
+static pthread_once_t g_api_once = PTHREAD_ONCE_INIT;
 
-static void on_maleoon_process_exit(void) {
-    void (*mark)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "maleoon_bridge_mark_exiting");
-    if (mark) mark();
-}
+static void init_egl_api_once(void) {
+    void *h = maleoon_hisi_handle();
+    if (!h) return;
+#define LOAD_SYM(field) *(void **)(&g_api.field) = dlsym(h, #field)
+    LOAD_SYM(eglGetProcAddress);
+    LOAD_SYM(eglGetDisplay);
+    LOAD_SYM(eglTerminate);
+    LOAD_SYM(eglChooseConfig);
+    LOAD_SYM(eglCreateContext);
+    LOAD_SYM(eglBindAPI);
+    LOAD_SYM(eglCreateWindowSurface);
+    LOAD_SYM(eglCreatePixmapSurface);
+    LOAD_SYM(eglCreateImageKHR);
+    LOAD_SYM(eglDestroyImageKHR);
+    LOAD_SYM(eglCreateSyncKHR);
+    LOAD_SYM(eglDestroySyncKHR);
+    LOAD_SYM(eglClientWaitSyncKHR);
+    LOAD_SYM(eglWaitSyncKHR);
+    LOAD_SYM(eglGetSyncAttribKHR);
+    LOAD_SYM(wl_egl_window_create);
+    LOAD_SYM(wl_egl_window_resize);
+    LOAD_SYM(wl_egl_window_destroy);
+    LOAD_SYM(gbm_create_device);
+    LOAD_SYM(glGetString);
+    LOAD_SYM(glShaderSource);
+    LOAD_SYM(glGetGraphicsResetStatus);
+#undef LOAD_SYM
 
-static void *hisi(void) {
-    static void *h = NULL;
-    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    if (!h) {
-        pthread_mutex_lock(&mu);
-        if (!h) {
-            if (!dlsym(RTLD_DEFAULT, "wl_proxy_ref")) {
-                if (!dlopen(MALEOON_SHIM_DIR "/libmaleoon_wl_shim.so",
-                            RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE)) {
-                    dlopen("libmaleoon_wl_shim.so",
-                           RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE);
-                }
-            }
-            h = dlopen(MALEOON_DIR "/libGFX_hisi.so.0.8.0",
-                       RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
-            if (!h) {
-                h = dlopen("libGFX_hisi.so.0.8.0",
-                           RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
-            }
-            if (h) {
-                /* Register LIFO atexit AFTER libGFX_hisi loads so bridge teardown guard runs first */
-                atexit(on_maleoon_process_exit);
-            } else if (dbg()) {
-                fprintf(stderr, "[GLVND-MALEOON] dlopen libGFX_hisi failed: %s\n", dlerror());
-            }
-        }
-        pthread_mutex_unlock(&mu);
+    if (g_api.eglGetProcAddress) {
+#define LOAD_EXT(field) *(void **)(&g_api.field) = (void *)g_api.eglGetProcAddress(#field)
+        LOAD_EXT(eglGetPlatformDisplayEXT);
+        LOAD_EXT(eglCreatePlatformWindowSurfaceEXT);
+        LOAD_EXT(eglQueryDmaBufFormatsEXT);
+        LOAD_EXT(eglQueryDmaBufModifiersEXT);
+#undef LOAD_EXT
     }
-    return h;
 }
-#define REAL(name) dlsym(hisi(), #name)
+
+static inline const struct hisi_egl_api *egl_api(void) {
+    pthread_once(&g_api_once, init_egl_api_once);
+    return &g_api;
+}
 
 static EGLint *convert_attribs(const EGLAttrib *in, EGLint *buf, size_t cap) {
     if (!in) return NULL;
@@ -200,16 +227,16 @@ static EGLint *convert_attribs(const EGLAttrib *in, EGLint *buf, size_t cap) {
 /* ==================== Upstream wl_egl_window v3 -> hisi adapter ==================== */
 static void hisi_wl_resize_cb(struct upstream_wl_egl_window *win, void *priv) {
     if (!win || !priv) return;
-    void (*fn_resize)(void *, int, int, int, int) = REAL(wl_egl_window_resize);
-    if (fn_resize) fn_resize(priv, win->width, win->height, win->dx, win->dy);
+    const struct hisi_egl_api *api = egl_api();
+    if (api->wl_egl_window_resize) api->wl_egl_window_resize(priv, win->width, win->height, win->dx, win->dy);
     win->attached_width = win->width;
     win->attached_height = win->height;
 }
 
 static void hisi_wl_destroy_cb(void *priv) {
     if (!priv) return;
-    void (*fn_destroy)(void *) = REAL(wl_egl_window_destroy);
-    if (fn_destroy) fn_destroy(priv);
+    const struct hisi_egl_api *api = egl_api();
+    if (api->wl_egl_window_destroy) api->wl_egl_window_destroy(priv);
 }
 
 static void *adapt_wl_egl_window(void *native_window) {
@@ -220,16 +247,16 @@ static void *adapt_wl_egl_window(void *native_window) {
         if (w->driver_private && w->resize_callback == hisi_wl_resize_cb) {
             return w->driver_private;
         }
-        void *(*fn_create)(void *, int, int) = REAL(wl_egl_window_create);
-        if (fn_create) {
-            void *hw = fn_create(w->surface, w->width, w->height);
+        const struct hisi_egl_api *api = egl_api();
+        if (api->wl_egl_window_create) {
+            void *hw = api->wl_egl_window_create(w->surface, w->width, w->height);
             if (hw) {
                 w->driver_private = hw;
                 w->resize_callback = hisi_wl_resize_cb;
                 w->destroy_window_callback = hisi_wl_destroy_cb;
                 w->attached_width = w->width;
                 w->attached_height = w->height;
-                if (dbg()) {
+                if (maleoon_debug_enabled()) {
                     fprintf(stderr, "[GLVND-MALEOON] Adapted wl_egl_window %p (%dx%d) -> hisi %p\n",
                             (void *)w, w->width, w->height, hw);
                 }
@@ -240,20 +267,39 @@ static void *adapt_wl_egl_window(void *native_window) {
     return native_window;
 }
 
-/* ==================== Native Mesa GBM plugin unwrap helpers ==================== */
+/* ==================== Native Mesa GBM & Wayland pointer identification ==================== */
+static void *g_gbm_create_sym = NULL;
+static pthread_once_t g_gbm_sym_once = PTHREAD_ONCE_INIT;
+
+static void init_gbm_sym_once(void) {
+    g_gbm_create_sym = dlsym(RTLD_DEFAULT, "gbm_create_device");
+    if (!g_gbm_create_sym) {
+        void *gh = dlopen("libgbm.so.1", RTLD_LAZY | RTLD_NOLOAD);
+        if (gh) g_gbm_create_sym = dlsym(gh, "gbm_create_device");
+    }
+}
+
 static int is_gbm_device_ptr(void *p) {
     if (!p) return 0;
-    static void *gbm_create_sym = NULL;
-    static int checked = 0;
-    if (!checked) {
-        checked = 1;
-        gbm_create_sym = dlsym(RTLD_DEFAULT, "gbm_create_device");
-        if (!gbm_create_sym) {
-            void *gh = dlopen("libgbm.so.1", RTLD_LAZY | RTLD_NOLOAD);
-            if (gh) gbm_create_sym = dlsym(gh, "gbm_create_device");
-        }
+    pthread_once(&g_gbm_sym_once, init_gbm_sym_once);
+    return g_gbm_create_sym && (*(void **)p == g_gbm_create_sym);
+}
+
+static void *g_wl_disp_iface = NULL;
+static pthread_once_t g_wl_sym_once = PTHREAD_ONCE_INIT;
+
+static void init_wl_sym_once(void) {
+    g_wl_disp_iface = dlsym(RTLD_DEFAULT, "wl_display_interface");
+    if (!g_wl_disp_iface) {
+        void *wh = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_NOLOAD);
+        if (wh) g_wl_disp_iface = dlsym(wh, "wl_display_interface");
     }
-    return gbm_create_sym && (*(void **)p == gbm_create_sym);
+}
+
+static int is_wl_display_ptr(void *p) {
+    if (!p) return 0;
+    pthread_once(&g_wl_sym_once, init_wl_sym_once);
+    return g_wl_disp_iface && (*(void **)p == g_wl_disp_iface);
 }
 
 static void *unwrap_maleoon_gbm_device(void *native_dpy, int *is_foreign_gbm) {
@@ -299,23 +345,22 @@ static void *unwrap_maleoon_gbm_bo(void *buf) {
     return buf;
 }
 
-static void *get_default_hisi_gbm_dev(void) {
-    static void *default_hisi_gbm = NULL;
-    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-    if (!default_hisi_gbm) {
-        pthread_mutex_lock(&mu);
-        if (!default_hisi_gbm) {
-            int fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
-            if (fd < 0) fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
-            if (fd >= 0) {
-                void *(*fn_create)(int) = REAL(gbm_create_device);
-                if (fn_create) default_hisi_gbm = fn_create(fd);
-                if (!default_hisi_gbm) close(fd);
-            }
-        }
-        pthread_mutex_unlock(&mu);
+static void *g_default_hisi_gbm = NULL;
+static pthread_once_t g_default_gbm_once = PTHREAD_ONCE_INIT;
+
+static void init_default_hisi_gbm_once(void) {
+    int fd = open(maleoon_hisi_render_node(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) fd = open(maleoon_hisi_card_node(), O_RDWR | O_CLOEXEC);
+    if (fd >= 0) {
+        const struct hisi_egl_api *api = egl_api();
+        if (api->gbm_create_device) g_default_hisi_gbm = api->gbm_create_device(fd);
+        if (!g_default_hisi_gbm) close(fd);
     }
-    return default_hisi_gbm;
+}
+
+static void *get_default_hisi_gbm_dev(void) {
+    pthread_once(&g_default_gbm_once, init_default_hisi_gbm_once);
+    return g_default_hisi_gbm;
 }
 
 #define MAX_DPY_MAP 32
@@ -325,10 +370,31 @@ static pthread_mutex_t g_dpy_plat_mu = PTHREAD_MUTEX_INITIALIZER;
 static void record_dpy_platform(EGLDisplay dpy, EGLenum plat) {
     if (!dpy) return;
     pthread_mutex_lock(&g_dpy_plat_mu);
+    int free_slot = -1;
     for (int i = 0; i < MAX_DPY_MAP; i++) {
-        if (g_dpy_plats[i].dpy == dpy || g_dpy_plats[i].dpy == NULL) {
-            g_dpy_plats[i].dpy = dpy;
+        if (g_dpy_plats[i].dpy == dpy) {
             g_dpy_plats[i].plat = plat;
+            pthread_mutex_unlock(&g_dpy_plat_mu);
+            return;
+        }
+        if (g_dpy_plats[i].dpy == NULL && free_slot < 0) {
+            free_slot = i;
+        }
+    }
+    if (free_slot >= 0) {
+        g_dpy_plats[free_slot].dpy = dpy;
+        g_dpy_plats[free_slot].plat = plat;
+    }
+    pthread_mutex_unlock(&g_dpy_plat_mu);
+}
+
+static void forget_dpy_platform(EGLDisplay dpy) {
+    if (!dpy) return;
+    pthread_mutex_lock(&g_dpy_plat_mu);
+    for (int i = 0; i < MAX_DPY_MAP; i++) {
+        if (g_dpy_plats[i].dpy == dpy) {
+            g_dpy_plats[i].dpy = NULL;
+            g_dpy_plats[i].plat = EGL_NONE;
             break;
         }
     }
@@ -355,8 +421,8 @@ static void *adapt_native_window(EGLDisplay dpy, void *native_win) {
 
 /* ==================== GLES2 shims (dispatched via libGLdispatch) ==================== */
 static const unsigned char *m_glGetString(unsigned int name) {
-    const unsigned char *(*real_gs)(unsigned int) = REAL(glGetString);
-    const unsigned char *s = real_gs ? real_gs(name) : NULL;
+    const struct hisi_egl_api *api = egl_api();
+    const unsigned char *s = api->glGetString ? api->glGetString(name) : NULL;
     if (!s) return NULL;
 
     if (name == 0x1F02 /* GL_VERSION */) {
@@ -400,9 +466,9 @@ static const unsigned char *m_glGetString(unsigned int name) {
 }
 
 static void m_glShaderSource(unsigned int shader, int count, const char *const *string, const int *length) {
-    void (*real_ss)(unsigned int, int, const char *const *, const int *) = REAL(glShaderSource);
-    if (!real_ss) return;
-    if (count <= 0 || !string) { real_ss(shader, count, string, length); return; }
+    const struct hisi_egl_api *api = egl_api();
+    if (!api->glShaderSource) return;
+    if (count <= 0 || !string) { api->glShaderSource(shader, count, string, length); return; }
 
     size_t total = 0;
     for (int i = 0; i < count; i++) {
@@ -410,7 +476,7 @@ static void m_glShaderSource(unsigned int shader, int count, const char *const *
         total += (length && length[i] >= 0) ? (size_t)length[i] : strlen(string[i]);
     }
     char *joined = (char *)malloc(total + 1);
-    if (!joined) { real_ss(shader, count, string, length); return; }
+    if (!joined) { api->glShaderSource(shader, count, string, length); return; }
 
     size_t pos = 0;
     for (int i = 0; i < count; i++) {
@@ -439,7 +505,7 @@ static void m_glShaderSource(unsigned int shader, int count, const char *const *
                 memcpy(out + prefix_len + inject_len, nl, rest_len + 1);
                 const char *ptrs[1] = { out };
                 int lens[1] = { (int)(pos + inject_len) };
-                real_ss(shader, 1, ptrs, lens);
+                api->glShaderSource(shader, 1, ptrs, lens);
                 free(out);
                 free(joined);
                 return;
@@ -447,30 +513,15 @@ static void m_glShaderSource(unsigned int shader, int count, const char *const *
         }
     }
     free(joined);
-    real_ss(shader, count, string, length);
+    api->glShaderSource(shader, count, string, length);
 }
 
 static unsigned int m_glGetGraphicsResetStatus(void) {
-    unsigned int (*real_fn)(void) = REAL(glGetGraphicsResetStatus);
-    return real_fn ? real_fn() : 0;
+    const struct hisi_egl_api *api = egl_api();
+    return api->glGetGraphicsResetStatus ? api->glGetGraphicsResetStatus() : 0;
 }
 
 /* ==================== Core & Extension EGL implementations ==================== */
-static int is_wl_display_ptr(void *p) {
-    if (!p) return 0;
-    static void *wl_disp_iface = NULL;
-    static int checked = 0;
-    if (!checked) {
-        checked = 1;
-        wl_disp_iface = dlsym(RTLD_DEFAULT, "wl_display_interface");
-        if (!wl_disp_iface) {
-            void *wh = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_NOLOAD);
-            if (wh) wl_disp_iface = dlsym(wh, "wl_display_interface");
-        }
-    }
-    return wl_disp_iface && (*(void **)p == wl_disp_iface);
-}
-
 static EGLenum m_findNativeDisplayPlatform(void *native_display) {
     if (!native_display || maleoon_is_xserver_process()) return EGL_NONE;
     if (is_wl_display_ptr(native_display)) return EGL_PLATFORM_WAYLAND_KHR;
@@ -483,7 +534,7 @@ static EGLenum m_findNativeDisplayPlatform(void *native_display) {
 
 static EGLDisplay m_getPlatformDisplay(EGLenum platform, void *nativeDisplay, const EGLAttrib *attrib_list) {
     if (maleoon_is_xserver_process()) {
-        if (dbg()) {
+        if (maleoon_debug_enabled()) {
             fprintf(stderr, "[GLVND-MALEOON] Skipping X server process (%s); deferring to Mesa\n",
                     program_invocation_short_name ? program_invocation_short_name : "?");
         }
@@ -509,7 +560,8 @@ static EGLDisplay m_getPlatformDisplay(EGLenum platform, void *nativeDisplay, co
             return EGL_NO_DISPLAY;
         }
     }
-    if (!hisi()) return EGL_NO_DISPLAY;
+    if (!maleoon_hisi_handle()) return EGL_NO_DISPLAY;
+    const struct hisi_egl_api *api = egl_api();
 
     void *real_native = nativeDisplay;
     if (platform == EGL_PLATFORM_GBM_KHR || is_gbm_device_ptr(nativeDisplay)) {
@@ -524,12 +576,8 @@ static EGLDisplay m_getPlatformDisplay(EGLenum platform, void *nativeDisplay, co
         platform = EGL_PLATFORM_GBM_KHR;
     }
 
-    EGLDisplay (*real_gpd)(EGLenum, void *, const EGLint *) = NULL;
-    __eglMustCastToProperFunctionPointerType (*real_gpa)(const char *) = REAL(eglGetProcAddress);
-    if (real_gpa) real_gpd = (EGLDisplay (*)(EGLenum, void *, const EGLint *))real_gpa("eglGetPlatformDisplayEXT");
-
     EGLDisplay dpy = EGL_NO_DISPLAY;
-    if (platform != EGL_NONE && real_gpd) {
+    if (platform != EGL_NONE && api->eglGetPlatformDisplayEXT) {
         EGLint buf[64];
         EGLint *a = NULL;
         if (attrib_list) {
@@ -545,18 +593,24 @@ static EGLDisplay m_getPlatformDisplay(EGLenum platform, void *nativeDisplay, co
             buf[j] = EGL_NONE;
             a = buf;
         }
-        dpy = real_gpd(platform, real_native, a);
-    } else {
-        EGLDisplay (*real_gd)(void *) = REAL(eglGetDisplay);
-        if (real_gd) dpy = real_gd(real_native);
+        dpy = api->eglGetPlatformDisplayEXT(platform, real_native, a);
+    } else if (api->eglGetDisplay) {
+        dpy = api->eglGetDisplay(real_native);
     }
     if (dpy) {
         record_dpy_platform(dpy, platform == EGL_NONE ? EGL_PLATFORM_WAYLAND_KHR : platform);
     }
-    if (dbg()) {
+    if (maleoon_debug_enabled()) {
         fprintf(stderr, "[GLVND-MALEOON] getPlatformDisplay(0x%x, %p) -> %p\n", platform, nativeDisplay, dpy);
     }
     return dpy;
+}
+
+static EGLBoolean m_eglTerminate(EGLDisplay dpy) {
+    const struct hisi_egl_api *api = egl_api();
+    EGLBoolean ok = api->eglTerminate ? api->eglTerminate(dpy) : EGL_FALSE;
+    if (ok) forget_dpy_platform(dpy);
+    return ok;
 }
 
 static EGLBoolean m_getSupportsAPI(EGLenum api) {
@@ -575,9 +629,9 @@ static const char *m_getVendorString(int name) {
 
 static EGLBoolean m_eglChooseConfig(EGLDisplay dpy, const EGLint *attribs, EGLConfig *configs,
                                     EGLint config_size, EGLint *num_config) {
-    EGLBoolean (*fn)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *) = REAL(eglChooseConfig);
-    if (!fn) return EGL_FALSE;
-    EGLBoolean ok = fn(dpy, attribs, configs, config_size, num_config);
+    const struct hisi_egl_api *api = egl_api();
+    if (!api->eglChooseConfig) return EGL_FALSE;
+    EGLBoolean ok = api->eglChooseConfig(dpy, attribs, configs, config_size, num_config);
     if (ok && num_config && *num_config > 0) return ok;
 
     if (attribs) {
@@ -596,22 +650,21 @@ static EGLBoolean m_eglChooseConfig(EGLDisplay dpy, const EGLint *attribs, EGLCo
             patched[j++] = v;
         }
         patched[j] = EGL_NONE;
-        ok = fn(dpy, patched, configs, config_size, num_config);
+        ok = api->eglChooseConfig(dpy, patched, configs, config_size, num_config);
         if (ok && num_config && *num_config > 0) return ok;
     }
 
     const EGLint minimal[] = { 0x3033, 0x0004, 0x3040, 0x0004, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, EGL_NONE };
-    return fn(dpy, minimal, configs, config_size, num_config);
+    return api->eglChooseConfig(dpy, minimal, configs, config_size, num_config);
 }
 
 static EGLContext m_eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_context,
                                      const EGLint *attrib_list) {
-    EGLContext (*real_create)(EGLDisplay, EGLConfig, EGLContext, const EGLint *) = REAL(eglCreateContext);
-    EGLBoolean (*real_bind_api)(EGLenum) = REAL(eglBindAPI);
-    if (!real_create) return EGL_NO_CONTEXT;
+    const struct hisi_egl_api *api = egl_api();
+    if (!api->eglCreateContext) return EGL_NO_CONTEXT;
 
-    EGLenum api = g_exports ? g_exports->getCurrentApi() : EGL_OPENGL_ES_API;
-    if (api != EGL_OPENGL_ES_API) {
+    EGLenum cur_api = g_exports ? g_exports->getCurrentApi() : EGL_OPENGL_ES_API;
+    if (cur_api != EGL_OPENGL_ES_API) {
         if (g_exports) g_exports->setEGLError(EGL_BAD_PARAMETER);
         return EGL_NO_CONTEXT;
     }
@@ -625,8 +678,8 @@ static EGLContext m_eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContex
         }
     }
 
-    if (real_bind_api) real_bind_api(EGL_OPENGL_ES_API);
-    EGLContext ctx = real_create(dpy, config, share_context, attrib_list);
+    if (api->eglBindAPI) api->eglBindAPI(EGL_OPENGL_ES_API);
+    EGLContext ctx = api->eglCreateContext(dpy, config, share_context, attrib_list);
     if (ctx) return ctx;
 
     EGLint major = 2;
@@ -639,25 +692,24 @@ static EGLContext m_eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContex
     if (major < 2) major = 2;
 
     EGLConfig use_cfg = config;
-    if (!use_cfg) {
+    if (!use_cfg && api->eglChooseConfig) {
         const EGLint minimal[] = { 0x3033, 0x0004, 0x3040, 0x0004, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, EGL_NONE };
         EGLint n = 0;
-        EGLBoolean (*real_cc)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *) = REAL(eglChooseConfig);
-        if (real_cc) real_cc(dpy, minimal, &use_cfg, 1, &n);
+        api->eglChooseConfig(dpy, minimal, &use_cfg, 1, &n);
     }
 
     EGLint clean[] = { EGL_CONTEXT_CLIENT_VERSION, major, EGL_NONE };
-    ctx = real_create(dpy, use_cfg, share_context, clean);
+    ctx = api->eglCreateContext(dpy, use_cfg, share_context, clean);
     if (!ctx && major > 2) {
         clean[1] = 2;
-        ctx = real_create(dpy, use_cfg, share_context, clean);
+        ctx = api->eglCreateContext(dpy, use_cfg, share_context, clean);
     }
     return ctx;
 }
 
 static EGLSurface m_eglCreateWindowSurface(EGLDisplay dpy, EGLConfig cfg, void *win, const EGLint *attribs) {
-    EGLSurface (*real_ws)(EGLDisplay, EGLConfig, void *, const EGLint *) = REAL(eglCreateWindowSurface);
-    return real_ws ? real_ws(dpy, cfg, adapt_native_window(dpy, win), attribs) : EGL_NO_SURFACE;
+    const struct hisi_egl_api *api = egl_api();
+    return api->eglCreateWindowSurface ? api->eglCreateWindowSurface(dpy, cfg, adapt_native_window(dpy, win), attribs) : EGL_NO_SURFACE;
 }
 
 static EGLSurface m_eglCreatePlatformWindowSurface(EGLDisplay dpy, EGLConfig cfg, void *win,
@@ -665,38 +717,32 @@ static EGLSurface m_eglCreatePlatformWindowSurface(EGLDisplay dpy, EGLConfig cfg
     EGLint buf[64];
     EGLint *a = convert_attribs(attribs, buf, 64);
     void *hw = adapt_native_window(dpy, win);
-    __eglMustCastToProperFunctionPointerType (*real_gpa)(const char *) = REAL(eglGetProcAddress);
-    EGLSurface (*fn)(EGLDisplay, EGLConfig, void *, const EGLint *) =
-        real_gpa ? (EGLSurface (*)(EGLDisplay, EGLConfig, void *, const EGLint *))real_gpa("eglCreatePlatformWindowSurfaceEXT") : NULL;
-    if (fn) return fn(dpy, cfg, hw, a);
-    EGLSurface (*real_ws)(EGLDisplay, EGLConfig, void *, const EGLint *) = REAL(eglCreateWindowSurface);
-    return real_ws ? real_ws(dpy, cfg, hw, a) : EGL_NO_SURFACE;
+    const struct hisi_egl_api *api = egl_api();
+    if (api->eglCreatePlatformWindowSurfaceEXT) return api->eglCreatePlatformWindowSurfaceEXT(dpy, cfg, hw, a);
+    return api->eglCreateWindowSurface ? api->eglCreateWindowSurface(dpy, cfg, hw, a) : EGL_NO_SURFACE;
 }
 
 static EGLSurface m_eglCreatePlatformWindowSurfaceEXT(EGLDisplay dpy, EGLConfig cfg, void *win,
                                                       const EGLint *attribs) {
     void *hw = adapt_native_window(dpy, win);
-    __eglMustCastToProperFunctionPointerType (*real_gpa)(const char *) = REAL(eglGetProcAddress);
-    EGLSurface (*fn)(EGLDisplay, EGLConfig, void *, const EGLint *) =
-        real_gpa ? (EGLSurface (*)(EGLDisplay, EGLConfig, void *, const EGLint *))real_gpa("eglCreatePlatformWindowSurfaceEXT") : NULL;
-    if (fn) return fn(dpy, cfg, hw, attribs);
-    EGLSurface (*real_ws)(EGLDisplay, EGLConfig, void *, const EGLint *) = REAL(eglCreateWindowSurface);
-    return real_ws ? real_ws(dpy, cfg, hw, attribs) : EGL_NO_SURFACE;
+    const struct hisi_egl_api *api = egl_api();
+    if (api->eglCreatePlatformWindowSurfaceEXT) return api->eglCreatePlatformWindowSurfaceEXT(dpy, cfg, hw, attribs);
+    return api->eglCreateWindowSurface ? api->eglCreateWindowSurface(dpy, cfg, hw, attribs) : EGL_NO_SURFACE;
 }
 
 static EGLSurface m_eglCreatePlatformPixmapSurface(EGLDisplay dpy, EGLConfig cfg, void *pix,
                                                    const EGLAttrib *attribs) {
     EGLint buf[64];
     EGLint *a = convert_attribs(attribs, buf, 64);
-    EGLSurface (*real_ps)(EGLDisplay, EGLConfig, void *, const EGLint *) = REAL(eglCreatePixmapSurface);
-    return real_ps ? real_ps(dpy, cfg, pix, a) : EGL_NO_SURFACE;
+    const struct hisi_egl_api *api = egl_api();
+    return api->eglCreatePixmapSurface ? api->eglCreatePixmapSurface(dpy, cfg, pix, a) : EGL_NO_SURFACE;
 }
 
 static EGLImageKHR m_eglCreateImageKHR(EGLDisplay dpy, EGLContext ctx, EGLenum target, void *buffer,
                                        const EGLint *attribs) {
-    EGLImageKHR (*fn)(EGLDisplay, EGLContext, EGLenum, void *, const EGLint *) = REAL(eglCreateImageKHR);
+    const struct hisi_egl_api *api = egl_api();
     void *real_buf = (target == EGL_NATIVE_PIXMAP_KHR) ? unwrap_maleoon_gbm_bo(buffer) : buffer;
-    return fn ? fn(dpy, ctx, target, real_buf, attribs) : EGL_NO_IMAGE;
+    return api->eglCreateImageKHR ? api->eglCreateImageKHR(dpy, ctx, target, real_buf, attribs) : EGL_NO_IMAGE;
 }
 
 static EGLImage m_eglCreateImage(EGLDisplay dpy, EGLContext ctx, EGLenum target, void *buffer,
@@ -706,35 +752,35 @@ static EGLImage m_eglCreateImage(EGLDisplay dpy, EGLContext ctx, EGLenum target,
 }
 
 static EGLBoolean m_eglDestroyImage(EGLDisplay dpy, EGLImage img) {
-    EGLBoolean (*fn)(EGLDisplay, EGLImage) = REAL(eglDestroyImageKHR);
-    return fn ? fn(dpy, img) : EGL_FALSE;
+    const struct hisi_egl_api *api = egl_api();
+    return api->eglDestroyImageKHR ? api->eglDestroyImageKHR(dpy, img) : EGL_FALSE;
 }
 
 static EGLSync m_eglCreateSync(EGLDisplay dpy, EGLenum type, const EGLAttrib *attribs) {
     EGLint buf[64];
-    EGLSync (*fn)(EGLDisplay, EGLenum, const EGLint *) = REAL(eglCreateSyncKHR);
-    return fn ? fn(dpy, type, convert_attribs(attribs, buf, 64)) : EGL_NO_SYNC;
+    const struct hisi_egl_api *api = egl_api();
+    return api->eglCreateSyncKHR ? api->eglCreateSyncKHR(dpy, type, convert_attribs(attribs, buf, 64)) : EGL_NO_SYNC;
 }
 
 static EGLBoolean m_eglDestroySync(EGLDisplay dpy, EGLSync sync) {
-    EGLBoolean (*fn)(EGLDisplay, EGLSync) = REAL(eglDestroySyncKHR);
-    return fn ? fn(dpy, sync) : EGL_FALSE;
+    const struct hisi_egl_api *api = egl_api();
+    return api->eglDestroySyncKHR ? api->eglDestroySyncKHR(dpy, sync) : EGL_FALSE;
 }
 
 static EGLint m_eglClientWaitSync(EGLDisplay dpy, EGLSync sync, EGLint flags, EGLTime timeout) {
-    EGLint (*fn)(EGLDisplay, EGLSync, EGLint, EGLTime) = REAL(eglClientWaitSyncKHR);
-    return fn ? fn(dpy, sync, flags, timeout) : 0;
+    const struct hisi_egl_api *api = egl_api();
+    return api->eglClientWaitSyncKHR ? api->eglClientWaitSyncKHR(dpy, sync, flags, timeout) : 0;
 }
 
 static EGLBoolean m_eglWaitSync(EGLDisplay dpy, EGLSync sync, EGLint flags) {
-    EGLint (*fn)(EGLDisplay, EGLSync, EGLint) = REAL(eglWaitSyncKHR);
-    return fn ? (fn(dpy, sync, flags) ? EGL_TRUE : EGL_FALSE) : EGL_FALSE;
+    const struct hisi_egl_api *api = egl_api();
+    return api->eglWaitSyncKHR ? (api->eglWaitSyncKHR(dpy, sync, flags) ? EGL_TRUE : EGL_FALSE) : EGL_FALSE;
 }
 
 static EGLBoolean m_eglGetSyncAttrib(EGLDisplay dpy, EGLSync sync, EGLint attribute, EGLAttrib *value) {
-    EGLBoolean (*fn)(EGLDisplay, EGLSync, EGLint, EGLint *) = REAL(eglGetSyncAttribKHR);
+    const struct hisi_egl_api *api = egl_api();
     EGLint v = 0;
-    if (fn && fn(dpy, sync, attribute, &v)) {
+    if (api->eglGetSyncAttribKHR && api->eglGetSyncAttribKHR(dpy, sync, attribute, &v)) {
         if (value) *value = (EGLAttrib)v;
         return EGL_TRUE;
     }
@@ -744,14 +790,11 @@ static EGLBoolean m_eglGetSyncAttrib(EGLDisplay dpy, EGLSync sync, EGLint attrib
 static EGLBoolean m_eglQueryDmaBufFormatsEXT(EGLDisplay dpy, EGLint max_formats,
                                              EGLint *formats, EGLint *num_formats) {
     if (!num_formats) return EGL_FALSE;
-    __eglMustCastToProperFunctionPointerType (*real_gpa)(const char *) = REAL(eglGetProcAddress);
-    EGLBoolean (*real_fn)(EGLDisplay, EGLint, EGLint *, EGLint *) =
-        real_gpa ? (EGLBoolean (*)(EGLDisplay, EGLint, EGLint *, EGLint *))
-                   real_gpa("eglQueryDmaBufFormatsEXT") : NULL;
-    if (!real_fn) return EGL_FALSE;
+    const struct hisi_egl_api *api = egl_api();
+    if (!api->eglQueryDmaBufFormatsEXT) return EGL_FALSE;
 
     EGLint total = 0;
-    if (!real_fn(dpy, 0, NULL, &total) || total < 0) return EGL_FALSE;
+    if (!api->eglQueryDmaBufFormatsEXT(dpy, 0, NULL, &total) || total < 0) return EGL_FALSE;
     if (max_formats <= 0 || !formats) {
         *num_formats = total;
         return EGL_TRUE;
@@ -760,7 +803,7 @@ static EGLBoolean m_eglQueryDmaBufFormatsEXT(EGLDisplay dpy, EGLint max_formats,
     EGLint cap = (max_formats < total) ? max_formats : total;
     /* libGFX_hisi quirk: if *num_formats is 0 on entry, it can leave it 0 */
     EGLint out_n = cap;
-    if (!real_fn(dpy, cap, formats, &out_n)) return EGL_FALSE;
+    if (!api->eglQueryDmaBufFormatsEXT(dpy, cap, formats, &out_n)) return EGL_FALSE;
     *num_formats = (out_n > 0 && out_n <= cap) ? out_n : cap;
     return EGL_TRUE;
 }
@@ -769,14 +812,11 @@ static EGLBoolean m_eglQueryDmaBufModifiersEXT(EGLDisplay dpy, EGLint format, EG
                                                EGLuint64KHR *modifiers, EGLBoolean *external_only,
                                                EGLint *num_modifiers) {
     if (!num_modifiers) return EGL_FALSE;
-    __eglMustCastToProperFunctionPointerType (*real_gpa)(const char *) = REAL(eglGetProcAddress);
-    EGLBoolean (*real_fn)(EGLDisplay, EGLint, EGLint, EGLuint64KHR *, EGLBoolean *, EGLint *) =
-        real_gpa ? (EGLBoolean (*)(EGLDisplay, EGLint, EGLint, EGLuint64KHR *, EGLBoolean *, EGLint *))
-                   real_gpa("eglQueryDmaBufModifiersEXT") : NULL;
-    if (!real_fn) return EGL_FALSE;
+    const struct hisi_egl_api *api = egl_api();
+    if (!api->eglQueryDmaBufModifiersEXT) return EGL_FALSE;
 
     EGLint raw_n = 0;
-    if (!real_fn(dpy, format, 0, NULL, NULL, &raw_n) || raw_n < 0) return EGL_FALSE;
+    if (!api->eglQueryDmaBufModifiersEXT(dpy, format, 0, NULL, NULL, &raw_n) || raw_n < 0) return EGL_FALSE;
 
     EGLuint64KHR list[32];
     EGLBoolean ext_list[32];
@@ -787,7 +827,7 @@ static EGLBoolean m_eglQueryDmaBufModifiersEXT(EGLDisplay dpy, EGLint format, EG
         EGLint tmp_n = fetch;
         memset(list, 0, sizeof(list));
         memset(ext_list, 0, sizeof(ext_list));
-        if (!real_fn(dpy, format, fetch, list, ext_list, &tmp_n)) return EGL_FALSE;
+        if (!api->eglQueryDmaBufModifiersEXT(dpy, format, fetch, list, ext_list, &tmp_n)) return EGL_FALSE;
         /* libGFX_hisi never writes *num_modifiers when modifiers != NULL */
         count = fetch;
     }
@@ -860,8 +900,8 @@ static EGLBoolean m_eglQueryDevicesEXT(EGLint max_devices, EGLDeviceEXT *devices
 static const char *m_eglQueryDeviceStringEXT(EGLDeviceEXT device, EGLint name) {
     if (device != &maleoon_device_obj) return NULL;
     if (name == EGL_EXTENSIONS) return "EGL_EXT_device_drm EGL_EXT_device_drm_render_node";
-    if (name == EGL_DRM_DEVICE_FILE_EXT) return "/dev/dri/card0";
-    if (name == EGL_DRM_RENDER_NODE_FILE_EXT) return "/dev/dri/renderD128";
+    if (name == EGL_DRM_DEVICE_FILE_EXT) return maleoon_hisi_card_node();
+    if (name == EGL_DRM_RENDER_NODE_FILE_EXT) return maleoon_hisi_render_node();
     return NULL;
 }
 
@@ -1016,45 +1056,50 @@ static void m_setDispatchIndex(const char *procName, int index) {
     }
 }
 
+static const struct { const char *name; void *fn; } g_proc_overrides[] = {
+    /* GLES2 shims & aarch64 reset-status aliases */
+    { "glGetString",                       (void *)m_glGetString },
+    { "glShaderSource",                    (void *)m_glShaderSource },
+    { "glGetGraphicsResetStatus",          (void *)m_glGetGraphicsResetStatus },
+    { "glGetGraphicsResetStatusKHR",       (void *)m_glGetGraphicsResetStatus },
+    { "glGetGraphicsResetStatusEXT",       (void *)m_glGetGraphicsResetStatus },
+    { "glGetGraphicsResetStatusARB",       (void *)m_glGetGraphicsResetStatus },
+    /* EGL shims, EGL 1.5 bridges & device extensions */
+    { "eglTerminate",                      (void *)m_eglTerminate },
+    { "eglChooseConfig",                   (void *)m_eglChooseConfig },
+    { "eglCreateContext",                  (void *)m_eglCreateContext },
+    { "eglCreateWindowSurface",            (void *)m_eglCreateWindowSurface },
+    { "eglCreatePlatformWindowSurface",    (void *)m_eglCreatePlatformWindowSurface },
+    { "eglCreatePlatformWindowSurfaceEXT", (void *)m_eglCreatePlatformWindowSurfaceEXT },
+    { "eglCreatePlatformPixmapSurface",    (void *)m_eglCreatePlatformPixmapSurface },
+    { "eglCreateImage",                    (void *)m_eglCreateImage },
+    { "eglCreateImageKHR",                 (void *)m_eglCreateImageKHR },
+    { "eglDestroyImage",                   (void *)m_eglDestroyImage },
+    { "eglCreateSync",                     (void *)m_eglCreateSync },
+    { "eglDestroySync",                    (void *)m_eglDestroySync },
+    { "eglClientWaitSync",                 (void *)m_eglClientWaitSync },
+    { "eglWaitSync",                       (void *)m_eglWaitSync },
+    { "eglGetSyncAttrib",                  (void *)m_eglGetSyncAttrib },
+    { "eglQueryDmaBufFormatsEXT",          (void *)m_eglQueryDmaBufFormatsEXT },
+    { "eglQueryDmaBufModifiersEXT",        (void *)m_eglQueryDmaBufModifiersEXT },
+    { "eglQueryDisplayAttribEXT",          (void *)m_eglQueryDisplayAttribEXT },
+    { "eglQueryDeviceStringEXT",           (void *)m_eglQueryDeviceStringEXT },
+    { "eglQueryDeviceAttribEXT",           (void *)m_eglQueryDeviceAttribEXT },
+    { "eglQueryDevicesEXT",                (void *)m_eglQueryDevicesEXT },
+};
+
 static void *m_getProcAddress(const char *procName) {
     if (!procName) return NULL;
 
-    /* GLES2 shims & aarch64 reset-status aliases */
-    if (strcmp(procName, "glGetString") == 0) return (void *)m_glGetString;
-    if (strcmp(procName, "glShaderSource") == 0) return (void *)m_glShaderSource;
-    if (strcmp(procName, "glGetGraphicsResetStatus") == 0 ||
-        strcmp(procName, "glGetGraphicsResetStatusKHR") == 0 ||
-        strcmp(procName, "glGetGraphicsResetStatusEXT") == 0 ||
-        strcmp(procName, "glGetGraphicsResetStatusARB") == 0) {
-        return (void *)m_glGetGraphicsResetStatus;
+    for (size_t i = 0; i < sizeof(g_proc_overrides) / sizeof(g_proc_overrides[0]); i++) {
+        if (strcmp(procName, g_proc_overrides[i].name) == 0) return g_proc_overrides[i].fn;
     }
 
-    /* EGL shims, EGL 1.5 bridges & device extensions */
-    if (strcmp(procName, "eglChooseConfig") == 0) return (void *)m_eglChooseConfig;
-    if (strcmp(procName, "eglCreateContext") == 0) return (void *)m_eglCreateContext;
-    if (strcmp(procName, "eglCreateWindowSurface") == 0) return (void *)m_eglCreateWindowSurface;
-    if (strcmp(procName, "eglCreatePlatformWindowSurface") == 0) return (void *)m_eglCreatePlatformWindowSurface;
-    if (strcmp(procName, "eglCreatePlatformWindowSurfaceEXT") == 0) return (void *)m_eglCreatePlatformWindowSurfaceEXT;
-    if (strcmp(procName, "eglCreatePlatformPixmapSurface") == 0) return (void *)m_eglCreatePlatformPixmapSurface;
-    if (strcmp(procName, "eglCreateImage") == 0) return (void *)m_eglCreateImage;
-    if (strcmp(procName, "eglCreateImageKHR") == 0) return (void *)m_eglCreateImageKHR;
-    if (strcmp(procName, "eglDestroyImage") == 0) return (void *)m_eglDestroyImage;
-    if (strcmp(procName, "eglCreateSync") == 0) return (void *)m_eglCreateSync;
-    if (strcmp(procName, "eglDestroySync") == 0) return (void *)m_eglDestroySync;
-    if (strcmp(procName, "eglClientWaitSync") == 0) return (void *)m_eglClientWaitSync;
-    if (strcmp(procName, "eglWaitSync") == 0) return (void *)m_eglWaitSync;
-    if (strcmp(procName, "eglGetSyncAttrib") == 0) return (void *)m_eglGetSyncAttrib;
-    if (strcmp(procName, "eglQueryDmaBufFormatsEXT") == 0) return (void *)m_eglQueryDmaBufFormatsEXT;
-    if (strcmp(procName, "eglQueryDmaBufModifiersEXT") == 0) return (void *)m_eglQueryDmaBufModifiersEXT;
-    if (strcmp(procName, "eglQueryDisplayAttribEXT") == 0) return (void *)m_eglQueryDisplayAttribEXT;
-    if (strcmp(procName, "eglQueryDeviceStringEXT") == 0) return (void *)m_eglQueryDeviceStringEXT;
-    if (strcmp(procName, "eglQueryDeviceAttribEXT") == 0) return (void *)m_eglQueryDeviceAttribEXT;
-    if (strcmp(procName, "eglQueryDevicesEXT") == 0) return (void *)m_eglQueryDevicesEXT;
-
-    if (!hisi()) return NULL;
-    __eglMustCastToProperFunctionPointerType (*real_gpa)(const char *) = REAL(eglGetProcAddress);
-    void *p = real_gpa ? (void *)real_gpa(procName) : NULL;
-    if (!p) p = dlsym(hisi(), procName);
+    void *h = maleoon_hisi_handle();
+    if (!h) return NULL;
+    const struct hisi_egl_api *api = egl_api();
+    void *p = api->eglGetProcAddress ? (void *)api->eglGetProcAddress(procName) : NULL;
+    if (!p) p = dlsym(h, procName);
     return p;
 }
 

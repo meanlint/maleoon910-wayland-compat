@@ -4,6 +4,15 @@
 # MIT License — maleoon910-wayland-compat
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -f /usr/libexec/maleoon910-lib.sh ]; then
+    # shellcheck source=/usr/libexec/maleoon910-lib.sh
+    source /usr/libexec/maleoon910-lib.sh
+elif [ -f "${SCRIPT_DIR}/lib-common.sh" ]; then
+    # shellcheck source=scripts/lib-common.sh
+    source "${SCRIPT_DIR}/lib-common.sh"
+fi
+
 EXT_ID="org.freedesktop.Platform.GL.host"
 EXT_BRANCH="1.4"
 ARCH="aarch64"
@@ -21,6 +30,14 @@ ENABLE_DEVICE_ALL=1
 ENABLE_GLOBAL_OVERRIDE=1
 LIBDIR_ARG="${MALEOON_LIBDIR:-}"
 APP_IDS=()
+WORK_DIR=""
+
+cleanup_work() {
+    if [ -n "$WORK_DIR" ]; then
+        rm -rf "$WORK_DIR"
+    fi
+}
+trap cleanup_work EXIT
 
 usage() {
     cat <<EOF
@@ -35,7 +52,7 @@ usage() {
   --no-device-all       不自动设置 --device=all（仅配置 LD_PRELOAD）
   --no-global-override  仅安装 GL 扩展，不写入全局 /var/lib/flatpak/overrides/global
   --app <app-id>        仅对指定 Flatpak 应用配置/移除 override（可多次指定，隐含不改全局）
-  --rpm-hook            供 RPM/systemd 钩子调用（离线/未装 flatpak 时安全跳过并返回 0）
+  --rpm-hook            供 RPM/DEB/systemd 钩子调用（离线/未装 flatpak 时安全跳过并返回 0）
 EOF
 }
 
@@ -56,22 +73,11 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-detect_libdir() {
-    if [ -n "$LIBDIR_ARG" ]; then
-        echo "${LIBDIR_ARG%/}"
-        return
-    fi
-    local d
-    for d in /usr/lib64 /usr/lib/aarch64-linux-gnu /usr/lib; do
-        if [ -f "${d}/libEGL_maleoon910.so.0" ] || [ -f "${d}/maleoon910/libGFX_hisi.so.0.8.0" ]; then
-            echo "$d"
-            return
-        fi
-    done
-    echo "/usr/lib64"
-}
-
-LIBDIR="$(detect_libdir)"
+if declare -F maleoon_detect_installed_libdir >/dev/null 2>&1; then
+    LIBDIR="$(maleoon_detect_installed_libdir "$LIBDIR_ARG")"
+else
+    LIBDIR="${LIBDIR_ARG:-/usr/lib64}"
+fi
 
 is_offline_or_chroot() {
     if [ ! -r /proc/sys/kernel/random/boot_id ] || [ ! -e /dev/zero ]; then
@@ -79,8 +85,8 @@ is_offline_or_chroot() {
     fi
     if [ -r /proc/1/root ]; then
         local root_id init_root_id
-        root_id="$(stat -c '%d:%i' / 2>/dev/null || true)"
-        init_root_id="$(stat -c '%d:%i' /proc/1/root 2>/dev/null || true)"
+        root_id="$(stat -L -c '%d:%i' / 2>/dev/null || true)"
+        init_root_id="$(stat -L -c '%d:%i' /proc/1/root 2>/dev/null || true)"
         if [ -n "$root_id" ] && [ -n "$init_root_id" ] && [ "$root_id" != "$init_root_id" ]; then
             return 0
         fi
@@ -281,12 +287,11 @@ do_install() {
     fi
 
     if [ "$need_ext" -eq 1 ]; then
-        local work ext_dir repo_dir bundle
-        work="$(mktemp -d /tmp/maleoon910-flatpak-gl.XXXXXX)"
-        trap "rm -rf \"$work\"" EXIT
-        ext_dir="${work}/ext"
-        repo_dir="${work}/repo"
-        bundle="${work}/maleoon910-gl-host.flatpak"
+        local ext_dir repo_dir bundle
+        WORK_DIR="$(mktemp -d /tmp/maleoon910-flatpak-gl.XXXXXX)"
+        ext_dir="${WORK_DIR}/ext"
+        repo_dir="${WORK_DIR}/repo"
+        bundle="${WORK_DIR}/maleoon910-gl-host.flatpak"
 
         mkdir -p \
             "${ext_dir}/files/lib/gbm" \

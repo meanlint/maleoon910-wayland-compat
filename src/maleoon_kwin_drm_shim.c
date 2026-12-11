@@ -27,40 +27,27 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
+
+#include "maleoon_drm.h"
+#include "maleoon_proc.h"
 
 #define DRM_CAP_ADDFB2_MODIFIERS 0x10ULL
 #define SHIM_SONAME "libmaleoon_kwin_drm_shim.so"
 
-/* Stable Linux kernel UAPI layout (<drm/drm.h>) to avoid libdrm header dep. */
-struct maleoon_drm_version {
-    int version_major;
-    int version_minor;
-    int version_patchlevel;
-    size_t name_len;
-    char *name;
-    size_t date_len;
-    char *date;
-    size_t desc_len;
-    char *desc;
-};
-
-#define MALEOON_DRM_IOCTL_VERSION _IOWR('d', 0x00, struct maleoon_drm_version)
-
 static int is_kwin_wayland(void) {
     static int cached = -1;
-    if (cached >= 0) return cached;
+    int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (v >= 0) return v;
+
+    v = 0;
     const char *name = program_invocation_short_name;
     if (name) {
         const char *slash = strrchr(name, '/');
         if (slash) name = slash + 1;
-        if (strcmp(name, "kwin_wayland") == 0) {
-            cached = 1;
-            return 1;
-        }
+        if (strcmp(name, "kwin_wayland") == 0) v = 1;
     }
-    cached = 0;
-    return 0;
+    __atomic_store_n(&cached, v, __ATOMIC_RELAXED);
+    return v;
 }
 
 static int is_preload_sep(char c) {
@@ -115,34 +102,13 @@ static void maleoon_kwin_drm_shim_clean_env(void) {
     free(out);
 }
 
-static int is_hisi_drm_fd(int fd, char *drv_out, size_t drv_out_size) {
-    if (fd < 0) return 0;
-    char name[32];
-    memset(name, 0, sizeof(name));
-
-    struct maleoon_drm_version ver;
-    memset(&ver, 0, sizeof(ver));
-    ver.name_len = sizeof(name) - 1;
-    ver.name = name;
-
-    if (ioctl(fd, MALEOON_DRM_IOCTL_VERSION, &ver) != 0) {
-        return 0;
-    }
-    name[sizeof(name) - 1] = '\0';
-
-    if (drv_out && drv_out_size > 0) {
-        snprintf(drv_out, drv_out_size, "%s", name);
-    }
-    return (strncmp(name, "hisi", 4) == 0 || strncmp(name, "kirin", 5) == 0);
-}
-
 __attribute__((visibility("default")))
 int drmGetCap(int fd, uint64_t capability, uint64_t *value) {
     if (capability == DRM_CAP_ADDFB2_MODIFIERS && is_kwin_wayland()) {
         char drv[32] = "";
-        if (is_hisi_drm_fd(fd, drv, sizeof(drv))) {
+        if (maleoon_is_hisi_drm_fd(fd, drv, sizeof(drv))) {
             if (value) *value = 0;
-            if (getenv("MALEOON_WL_DEBUG")) {
+            if (maleoon_debug_enabled()) {
                 fprintf(stderr,
                         "[KWIN-DRM-SHIM] Overriding DRM_CAP_ADDFB2_MODIFIERS -> 0 for kwin_wayland (driver=%s, fd=%d)\n",
                         drv, fd);
@@ -150,9 +116,13 @@ int drmGetCap(int fd, uint64_t capability, uint64_t *value) {
             return 0;
         }
     }
-    static int (*real_drmGetCap)(int, uint64_t, uint64_t *) = NULL;
-    if (!real_drmGetCap) {
-        real_drmGetCap = (int (*)(int, uint64_t, uint64_t *))dlsym(RTLD_NEXT, "drmGetCap");
+
+    typedef int (*drm_get_cap_fn)(int, uint64_t, uint64_t *);
+    static drm_get_cap_fn real_drmGetCap = NULL;
+    drm_get_cap_fn fn = __atomic_load_n(&real_drmGetCap, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (drm_get_cap_fn)dlsym(RTLD_NEXT, "drmGetCap");
+        if (fn) __atomic_store_n(&real_drmGetCap, fn, __ATOMIC_RELEASE);
     }
-    return real_drmGetCap ? real_drmGetCap(fd, capability, value) : -1;
+    return fn ? fn(fd, capability, value) : -1;
 }
