@@ -16,7 +16,6 @@ TARGETS = \
 	$(BUILD_DIR)/libmaleoon_wl_shim.so \
 	$(BUILD_DIR)/libmaleoon_wl_bridge.so \
 	$(BUILD_DIR)/libmaleoon_kwin_drm_shim.so \
-	$(BUILD_DIR)/maleoon910-kwin-ams-launcher \
 	$(BUILD_DIR)/libEGL_maleoon910.so.0 \
 	$(BUILD_DIR)/hisi-dpu_gbm.so
 
@@ -33,9 +32,6 @@ $(BUILD_DIR)/libmaleoon_wl_bridge.so: src/maleoon_wl_bridge.c | $(BUILD_DIR)
 
 $(BUILD_DIR)/libmaleoon_kwin_drm_shim.so: src/maleoon_kwin_drm_shim.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -shared -Wl,-soname,libmaleoon_kwin_drm_shim.so $< -ldl -o $@
-
-$(BUILD_DIR)/maleoon910-kwin-ams-launcher: src/maleoon_kwin_rt_launcher.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $(PLUGIN_DEFINES) $< -o $@
 
 $(BUILD_DIR)/libEGL_maleoon910.so.0: src/maleoon_glvnd_egl.c src/maleoon_gbm_abi.h src/maleoon_proc.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(PLUGIN_DEFINES) -Isrc -shared -Wl,-soname,libEGL_maleoon910.so.0 $< $(PLUGIN_LDFLAGS) -o $@

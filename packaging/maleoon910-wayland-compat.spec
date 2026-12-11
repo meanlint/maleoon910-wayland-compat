@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.10
+Version:        1.2.11
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -75,7 +75,6 @@ chmod 755 %{buildroot}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.s
 install -Dm755 scripts/verify.sh %{buildroot}/usr/bin/maleoon910-verify
 install -Dm755 scripts/sync-flatpak-gl.sh %{buildroot}/usr/libexec/maleoon910-sync-flatpak-gl
 install -Dm755 scripts/plasma-keyboard-wrapper.sh %{buildroot}/usr/libexec/maleoon910-bin/plasma-keyboard
-install -Dm755 build/maleoon910-kwin-ams-launcher %{buildroot}/usr/libexec/maleoon910-kwin-ams/kwin_wayland
 install -Dm644 config/systemd-system/maleoon910-flatpak-gl.service %{buildroot}/usr/lib/systemd/system/maleoon910-flatpak-gl.service
 mkdir -p %{buildroot}/var/lib/maleoon910-wayland-compat
 install -Dm644 README.md %{buildroot}/usr/share/doc/%{name}/README.md
@@ -135,8 +134,6 @@ fi
 /usr/libexec/maleoon910-sync-flatpak-gl
 %dir /usr/libexec/maleoon910-bin
 /usr/libexec/maleoon910-bin/plasma-keyboard
-%dir /usr/libexec/maleoon910-kwin-ams
-/usr/libexec/maleoon910-kwin-ams/kwin_wayland
 /usr/lib/systemd/system/maleoon910-flatpak-gl.service
 %dir /var/lib/maleoon910-wayland-compat
 /vendor/firmware/jmcp_riscv_cf.bin
@@ -158,6 +155,12 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.2.11-1
+- Revert KWin <= 6.3 SCHED_RR launcher (maleoon_kwin_rt_launcher) while keeping zero-leak LD_PRELOAD self-stripping and multi-GPU DRM driver filtering:
+  - Setting SCHED_RR priority 1 on kwin_wayland before main() while dropping CAP_SYS_NICE caused all 15+ child threads (gpu-work-client, QDBusConnection, QQmlThread, etc.) to inherit SCHED_RR 1 while libGFX_hisi's gpu-work-server failed to elevate to RR 99 (EPERM), creating RT priority inversion and bringing back cursor flicker on Debian 13 (KWin 6.3.6).
+  - Return KWin <= 6.3 to proven CFS (SCHED_OTHER) AMS mode via direct LD_PRELOAD=libmaleoon_kwin_drm_shim.so in 11-maleoon910-ams.conf.
+  - Guard the LD_PRELOAD self-stripping constructor in libmaleoon_kwin_drm_shim.so with is_kwin_wayland() so kwin_wayland_wrapper passes LD_PRELOAD to kwin_wayland, and kwin_wayland immediately strips it before spawning Xwayland/plasma-keyboard.
+
 * Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.2.10-1
 - Harden KWin <= 6.3 Atomic Mode Setting support to zero compromises:
   - Restore full KWin realtime scheduling (SCHED_RR|SCHED_RESET_ON_FORK, priority 1) on KWin <= 6.3 via a minimal cap_sys_nice+ep hardcoded launcher (/usr/libexec/maleoon910-kwin-ams/kwin_wayland) that sets RT scheduling and execv()s /usr/bin/kwin_wayland with AT_SECURE=0, CapEff=0, and libmaleoon_kwin_drm_shim.so preloaded (working around Kirin 9000C 5.10 kernel rejecting unprivileged RLIMIT_RTPRIO).

@@ -95,7 +95,6 @@ chmod 755 "${PKG_ROOT}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.s
 install -Dm755 "$SRC_STAGE/scripts/verify.sh" "${PKG_ROOT}/usr/bin/maleoon910-verify"
 install -Dm755 "$SRC_STAGE/scripts/sync-flatpak-gl.sh" "${PKG_ROOT}/usr/libexec/maleoon910-sync-flatpak-gl"
 install -Dm755 "$SRC_STAGE/scripts/plasma-keyboard-wrapper.sh" "${PKG_ROOT}/usr/libexec/maleoon910-bin/plasma-keyboard"
-install -Dm755 "$SRC_STAGE/build/maleoon910-kwin-ams-launcher" "${PKG_ROOT}/usr/libexec/maleoon910-kwin-ams/kwin_wayland"
 install -Dm644 "$SRC_STAGE/config/systemd-system/maleoon910-flatpak-gl.service" "${PKG_ROOT}/usr/lib/systemd/system/maleoon910-flatpak-gl.service"
 install -Dm644 "$SRC_STAGE/README.md" "${PKG_ROOT}/usr/share/doc/maleoon910-wayland-compat/README.md"
 install -Dm644 "$SRC_STAGE/LICENSE" "${PKG_ROOT}/usr/share/doc/maleoon910-wayland-compat/copyright"
@@ -165,22 +164,19 @@ configure_kwin_ams() {
         mkdir -p /etc/systemd/user/plasma-kwin_wayland.service.d
         cat > /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf <<'CONF'
 [Service]
-# KWin <= 6.3 (e.g. Debian 13 Plasma 6.3.6):
-# Prepend /usr/libexec/maleoon910-kwin-ams so kwin_wayland_wrapper invokes our
-# cap_sys_nice+ep RT launcher, which sets SCHED_RR|SCHED_RESET_ON_FORK (prio 1),
-# preloads libmaleoon_kwin_drm_shim.so (hisi/kirin DRM fds only, self-stripped
-# from LD_PRELOAD on load), and execv()s /usr/bin/kwin_wayland with AT_SECURE=0.
-Environment="PATH=/usr/libexec/maleoon910-kwin-ams:/usr/libexec/maleoon910-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
+# Clear UnsetEnvironment=LD_PRELOAD from 10-maleoon910.conf so ONLY the tiny
+# kwin_wayland DRM capability shim is preloaded (hisi/kirin DRM fds only,
+# self-stripped from LD_PRELOAD inside kwin_wayland so children stay clean).
+UnsetEnvironment=
+Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/maleoon910-gles/libmaleoon_kwin_drm_shim.so"
 CONF
-        if command -v setcap >/dev/null 2>&1; then
-            [ -x /usr/libexec/maleoon910-kwin-ams/kwin_wayland ] && setcap cap_sys_nice+ep /usr/libexec/maleoon910-kwin-ams/kwin_wayland 2>/dev/null || true
-            [ -x /usr/bin/kwin_wayland ] && setcap -r /usr/bin/kwin_wayland 2>/dev/null || true
+        if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
+            setcap -r /usr/bin/kwin_wayland 2>/dev/null || true
         fi
     else
         rm -f /etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf
-        if command -v setcap >/dev/null 2>&1; then
-            [ -x /usr/libexec/maleoon910-kwin-ams/kwin_wayland ] && setcap -r /usr/libexec/maleoon910-kwin-ams/kwin_wayland 2>/dev/null || true
-            if [ -x /usr/bin/kwin_wayland ] && [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
+        if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
+            if [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
                 setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
             fi
         fi

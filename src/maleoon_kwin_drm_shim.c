@@ -15,9 +15,10 @@
  * lets KWin <= 6.3 take its standard non-modifier DrmPlane fallback and run
  * full Atomic Mode Setting without affecting any secondary/external GPU.
  *
- * On load, the constructor removes this library from LD_PRELOAD so child
- * processes spawned by kwin_wayland (e.g. Xwayland, plasma-keyboard) never
- * inherit it.
+ * On load inside kwin_wayland, the constructor removes this library from
+ * LD_PRELOAD so child processes spawned by kwin_wayland (e.g. Xwayland,
+ * plasma-keyboard) never inherit it. When loaded into kwin_wayland_wrapper,
+ * LD_PRELOAD is left intact so kwin_wayland receives it.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -66,9 +67,12 @@ static int is_preload_sep(char c) {
     return c == ':' || c == ' ' || c == '\t';
 }
 
-/* Strip libmaleoon_kwin_drm_shim.so from LD_PRELOAD so child processes stay clean. */
+/* Strip libmaleoon_kwin_drm_shim.so from LD_PRELOAD once inside kwin_wayland so child processes stay clean. */
 __attribute__((constructor))
 static void maleoon_kwin_drm_shim_clean_env(void) {
+    if (!is_kwin_wayland()) {
+        return;
+    }
     const char *preload = getenv("LD_PRELOAD");
     if (!preload || !*preload || !strstr(preload, SHIM_SONAME)) {
         return;

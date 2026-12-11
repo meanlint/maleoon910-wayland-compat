@@ -75,12 +75,12 @@ done
 echo "目标根目录: ${TARGET:-/}  库目录 (LIBDIR): ${LIBDIR}"
 
 if [ "$REBUILD" -eq 1 ] || [ ! -f "$REPO_DIR/build/libEGL_maleoon910.so.0" ] || [ ! -f "$REPO_DIR/build/hisi-dpu_gbm.so" ] || \
-   [ ! -f "$REPO_DIR/build/libmaleoon_kwin_drm_shim.so" ] || [ ! -f "$REPO_DIR/build/maleoon910-kwin-ams-launcher" ] || \
+   [ ! -f "$REPO_DIR/build/libmaleoon_kwin_drm_shim.so" ] || \
    ! strings "$REPO_DIR/build/libEGL_maleoon910.so.0" 2>/dev/null | grep -qF "${LIBDIR}/maleoon910/libGFX_hisi.so.0.8.0"; then
     echo "[1/5] 编译 GLVND EGL ICD、Mesa GBM 后端插件与零拷贝 Wayland 桥接层 (LIBDIR=${LIBDIR})..."
     make -C "$REPO_DIR" LIBDIR="$LIBDIR" clean all
 else
-    echo "[1/5] 使用已编译的 ./build/* 产物"
+    echo "[1/5] 使用已编译的 ./build/*.so*"
 fi
 
 echo "[2/5] 安装闭源驱动与固件到隔离目录 ${TARGET}${LIBDIR}/maleoon910/ ..."
@@ -147,24 +147,24 @@ done
 rm -f "${TARGET}/etc/environment.d/91-kwin-hisi-drm-no-ams.conf" \
       "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-no-ams.conf"
 if [ "$KWIN_NEEDS_AMS_SHIM" -eq 1 ]; then
-    echo "      检测到 KWin <= 6.3，启用实时调度启动器与 libmaleoon_kwin_drm_shim.so 以开启完整 Atomic Mode Setting..."
-    cat > "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf" <<'CONF'
+    echo "      检测到 KWin <= 6.3，启用 libmaleoon_kwin_drm_shim.so 以开启完整 Atomic Mode Setting..."
+    cat > "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf" <<CONF
 [Service]
-# KWin <= 6.3 (e.g. Debian 13 Plasma 6.3.6):
-# Prepend /usr/libexec/maleoon910-kwin-ams so kwin_wayland_wrapper invokes our
-# cap_sys_nice+ep RT launcher, which sets SCHED_RR|SCHED_RESET_ON_FORK (prio 1),
-# preloads libmaleoon_kwin_drm_shim.so (hisi/kirin DRM fds only, self-stripped
-# from LD_PRELOAD on load), and execv()s /usr/bin/kwin_wayland with AT_SECURE=0.
-Environment="PATH=/usr/libexec/maleoon910-kwin-ams:/usr/libexec/maleoon910-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
+# Clear UnsetEnvironment=LD_PRELOAD from 10-maleoon910.conf so ONLY the tiny
+# kwin_wayland DRM capability shim is preloaded (hisi/kirin DRM fds only,
+# self-stripped from LD_PRELOAD inside kwin_wayland so children stay clean).
+UnsetEnvironment=
+Environment="LD_PRELOAD=${LIBDIR}/maleoon910-gles/libmaleoon_kwin_drm_shim.so"
 CONF
 else
     rm -f "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d/11-maleoon910-ams.conf"
 fi
 install -Dm755 "$REPO_DIR/scripts/verify.sh" "${TARGET}/usr/bin/maleoon910-verify"
 install -Dm755 "$REPO_DIR/scripts/sync-flatpak-gl.sh" "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl"
-rm -f "${TARGET}/usr/libexec/maleoon910-plasma-keyboard"
+rm -f "${TARGET}/usr/libexec/maleoon910-plasma-keyboard" \
+      "${TARGET}/usr/libexec/maleoon910-kwin-ams/kwin_wayland"
+rmdir "${TARGET}/usr/libexec/maleoon910-kwin-ams" 2>/dev/null || true
 install -Dm755 "$REPO_DIR/scripts/plasma-keyboard-wrapper.sh" "${TARGET}/usr/libexec/maleoon910-bin/plasma-keyboard"
-install -Dm755 "$REPO_DIR/build/maleoon910-kwin-ams-launcher" "${TARGET}/usr/libexec/maleoon910-kwin-ams/kwin_wayland"
 install -Dm644 "$REPO_DIR/config/systemd-system/maleoon910-flatpak-gl.service" "${TARGET}/usr/lib/systemd/system/maleoon910-flatpak-gl.service"
 mkdir -p "${TARGET}/etc/systemd/system/multi-user.target.wants"
 ln -sf /usr/lib/systemd/system/maleoon910-flatpak-gl.service \
@@ -178,35 +178,27 @@ if [ -z "$TARGET" ]; then
         udevadm control --reload-rules 2>/dev/null || true
         udevadm trigger --subsystem-match=misc --subsystem-match=drm 2>/dev/null || true
     fi
-    if command -v setcap >/dev/null 2>&1; then
+    if [ -x /usr/bin/kwin_wayland ] && command -v setcap >/dev/null 2>&1; then
         if [ "$KWIN_NEEDS_AMS_SHIM" -eq 1 ]; then
-            [ -x /usr/libexec/maleoon910-kwin-ams/kwin_wayland ] && setcap cap_sys_nice+ep /usr/libexec/maleoon910-kwin-ams/kwin_wayland 2>/dev/null || true
-            [ -x /usr/bin/kwin_wayland ] && setcap -r /usr/bin/kwin_wayland 2>/dev/null || true
-        else
-            [ -x /usr/libexec/maleoon910-kwin-ams/kwin_wayland ] && setcap -r /usr/libexec/maleoon910-kwin-ams/kwin_wayland 2>/dev/null || true
-            if [ -x /usr/bin/kwin_wayland ] && [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
-                setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
-            fi
+            setcap -r /usr/bin/kwin_wayland 2>/dev/null || true
+        elif [ -z "$(getcap /usr/bin/kwin_wayland 2>/dev/null || true)" ]; then
+            setcap cap_sys_nice+ep /usr/bin/kwin_wayland 2>/dev/null || true
         fi
     fi
     /usr/libexec/maleoon910-sync-flatpak-gl install --rpm-hook || true
 else
     chroot "$TARGET" /sbin/ldconfig 2>/dev/null || true
-    if command -v setcap >/dev/null 2>&1; then
+    if [ -x "${TARGET}/usr/bin/kwin_wayland" ] && command -v setcap >/dev/null 2>&1; then
         if [ "$KWIN_NEEDS_AMS_SHIM" -eq 1 ]; then
-            [ -x "${TARGET}/usr/libexec/maleoon910-kwin-ams/kwin_wayland" ] && setcap cap_sys_nice+ep "${TARGET}/usr/libexec/maleoon910-kwin-ams/kwin_wayland" 2>/dev/null || true
-            [ -x "${TARGET}/usr/bin/kwin_wayland" ] && setcap -r "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true
-        else
-            [ -x "${TARGET}/usr/libexec/maleoon910-kwin-ams/kwin_wayland" ] && setcap -r "${TARGET}/usr/libexec/maleoon910-kwin-ams/kwin_wayland" 2>/dev/null || true
-            if [ -x "${TARGET}/usr/bin/kwin_wayland" ] && [ -z "$(getcap "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true)" ]; then
-                setcap cap_sys_nice+ep "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true
-            fi
+            setcap -r "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true
+        elif [ -z "$(getcap "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true)" ]; then
+            setcap cap_sys_nice+ep "${TARGET}/usr/bin/kwin_wayland" 2>/dev/null || true
         fi
     fi
     echo "提示: 跨分区安装已启用 maleoon910-flatpak-gl.service，首次开机进入目标系统后将自动同步 Flatpak GL 扩展。"
 fi
 
 echo ""
-echo "安装完成（v1.2.10 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
+echo "安装完成（v1.2.11 原生 GLVND + GBM + Flatpak GL 扩展架构，LIBDIR=${LIBDIR}，全程零 LD_LIBRARY_PATH）！"
 echo "重新登录或重启进入 KDE Plasma (Wayland) 即可生效。"
 echo "验证命令: maleoon910-verify"
