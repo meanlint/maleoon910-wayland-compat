@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.2.9
+Version:        1.2.10
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -75,6 +75,7 @@ chmod 755 %{buildroot}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.s
 install -Dm755 scripts/verify.sh %{buildroot}/usr/bin/maleoon910-verify
 install -Dm755 scripts/sync-flatpak-gl.sh %{buildroot}/usr/libexec/maleoon910-sync-flatpak-gl
 install -Dm755 scripts/plasma-keyboard-wrapper.sh %{buildroot}/usr/libexec/maleoon910-bin/plasma-keyboard
+install -Dm755 build/maleoon910-kwin-ams-launcher %{buildroot}/usr/libexec/maleoon910-kwin-ams/kwin_wayland
 install -Dm644 config/systemd-system/maleoon910-flatpak-gl.service %{buildroot}/usr/lib/systemd/system/maleoon910-flatpak-gl.service
 mkdir -p %{buildroot}/var/lib/maleoon910-wayland-compat
 install -Dm644 README.md %{buildroot}/usr/share/doc/%{name}/README.md
@@ -134,6 +135,8 @@ fi
 /usr/libexec/maleoon910-sync-flatpak-gl
 %dir /usr/libexec/maleoon910-bin
 /usr/libexec/maleoon910-bin/plasma-keyboard
+%dir /usr/libexec/maleoon910-kwin-ams
+/usr/libexec/maleoon910-kwin-ams/kwin_wayland
 /usr/lib/systemd/system/maleoon910-flatpak-gl.service
 %dir /var/lib/maleoon910-wayland-compat
 /vendor/firmware/jmcp_riscv_cf.bin
@@ -155,6 +158,13 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.2.10-1
+- Harden KWin <= 6.3 Atomic Mode Setting support to zero compromises:
+  - Restore full KWin realtime scheduling (SCHED_RR|SCHED_RESET_ON_FORK, priority 1) on KWin <= 6.3 via a minimal cap_sys_nice+ep hardcoded launcher (/usr/libexec/maleoon910-kwin-ams/kwin_wayland) that sets RT scheduling and execv()s /usr/bin/kwin_wayland with AT_SECURE=0, CapEff=0, and libmaleoon_kwin_drm_shim.so preloaded (working around Kirin 9000C 5.10 kernel rejecting unprivileged RLIMIT_RTPRIO).
+  - Self-strip libmaleoon_kwin_drm_shim.so from LD_PRELOAD in its library constructor so child processes spawned by kwin_wayland (Xwayland, plasma-keyboard, etc.) never inherit it.
+  - Filter drmGetCap(DRM_CAP_ADDFB2_MODIFIERS) in libmaleoon_kwin_drm_shim.so strictly to hisi/kirin DRM file descriptors via DRM_IOCTL_VERSION so secondary/external GPUs are never affected.
+  - Add live SCHED_RR verification and RT launcher capability checks to maleoon910-verify.
+
 * Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.2.9-1
 - Enable full Atomic Mode Setting (AMS) on KWin <= 6.3 (e.g. Debian 13 Plasma 6.3.6), fixing legacy-KMS cursor flickering/clipping:
   - Add tiny src/maleoon_kwin_drm_shim.c (libmaleoon_kwin_drm_shim.so) that overrides drmGetCap(DRM_CAP_ADDFB2_MODIFIERS) -> 0 exclusively for kwin_wayland, letting KWin <= 6.3 take its standard non-modifier DrmPlane fallback while keeping full AMS instead of falling back to KWIN_DRM_NO_AMS=1.

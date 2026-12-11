@@ -49,6 +49,7 @@ rm -f \
     "${TARGET}/usr/libexec/maleoon910-sync-flatpak-gl" \
     "${TARGET}/usr/libexec/maleoon910-plasma-keyboard" \
     "${TARGET}/usr/libexec/maleoon910-bin/plasma-keyboard" \
+    "${TARGET}/usr/libexec/maleoon910-kwin-ams/kwin_wayland" \
     "${TARGET}/usr/share/glvnd/egl_vendor.d/10_maleoon910.json" \
     "${TARGET}/etc/xdg/plasma-workspace/env/90-maleoon910.sh" \
     "${TARGET}/etc/xdg/plasma-workspace/shutdown/90-maleoon910-cleanup.sh" \
@@ -101,6 +102,7 @@ CONF
 fi
 rmdir \
     "${TARGET}/usr/libexec/maleoon910-bin" \
+    "${TARGET}/usr/libexec/maleoon910-kwin-ams" \
     "${TARGET}/etc/systemd/user/plasma-kwin_wayland.service.d" \
     "${TARGET}/etc/systemd/user/plasma-login-kwin_wayland.service.d" \
     "${TARGET}/etc/systemd/user/plasma-login.service.d" \
