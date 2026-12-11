@@ -8,7 +8,7 @@
 %global _build_id_links none
 
 Name:           maleoon910-wayland-compat
-Version:        1.3.1
+Version:        1.3.2
 Release:        1%{?dist}
 Summary:        Kirin 9000C Maleoon 910 GPU native GLVND, Mesa GBM & Flatpak GL compatibility layer
 License:        MIT and Proprietary
@@ -194,6 +194,10 @@ fi
 %config(noreplace) /etc/profile.d/kwin-hisi-drm.sh
 
 %changelog
+* Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.3.2-1
+- Add surgical DMA-BUF FBO implicit-sync workaround in libEGL_maleoon910.so.0: Huawei's /dev/hvgr0 + dpu_drm kernel driver does not attach a Linux dma_resv exclusive dma_fence to imported dpu_drm DMA-BUFs on glFlush(), causing Chromium / Electron / QtWebEngine (GbmSurfacelessWayland) to hand half-rendered tile buffers to KWin and produce partial-region UI flicker.
+- Track EGL_LINUX_DMA_BUF_EXT images -> textures/renderbuffers -> per-context FBOs (Knuth backward-shift sets, zero tombstones) and upgrade glFlush() to glFinish() ONLY when a DMA-BUF FBO was bound/rendered since the last finish (zero overhead for KWin read-only DMA-BUF compositing, PipeWire ScreenCast consumers, Firefox, Qt6, and GTK4; opt-out via MALEOON_NO_DMABUF_SYNC=1).
+
 * Fri Dec 11 2026 maleoon910-wayland-compat contributors - 1.3.1-1
 - Eliminate global Flatpak --device=all override by hardlinking /dev/hvgr* to /dev/dri/hvgr* in 99-hvgr-maleoon.rules (same devtmpfs inode) and adding transparent /dev/hvgr* -> /dev/dri/hvgr* fallback for open/open64/openat/openat64/access/faccessat/realpath in libmaleoon_wl_bridge.so (plus maleoon_has_hvgr / maleoon_has_hvgr_rw in GLVND EGL & GBM).
 - Flatpak apps now obtain full Maleoon 910 EGL/GLES 3.2 & Vulkan 1.2 hardware acceleration via standard --device=dri while preserving device sandbox isolation (preventing /dev/disk/by-uuid leakage that caused WPS 365 14-30s startup hangs on zram0 UUID changes).
